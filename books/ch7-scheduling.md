@@ -16,6 +16,8 @@ xv6 会在两种情况下将一个处理器上的进程从一个切换到另一�
 
 ![](./figures/figure-7.1.png)
 
+*图 7.1：从一个用户进程切换到另一个用户进程。本示例中 xv6 运行在单 CPU 上（因此只有一个调度器线程）。*
+
 ## 7.2 代码讲解：上下文切换（Code: Context switching）
 
 > Figure 7.1 outlines the steps involved in switching from one user process to another: a trap (system call or interrupt) from user space to the old process’s kernel thread, a context switch to the current CPU’s scheduler thread, a context switch to a new process’s kernel thread, and a trap return to the user-level process. Xv6 has separate threads (saved registers and stacks) in which to execute the scheduler because it is not safe for the scheduler to execute on any process’s kernel stack: some other CPU might wake the process up and run it, and it would be a disaster to use the same stack on two different CPUs. There is a separate scheduler thread for each CPU to cope with situations in which more than one CPU is running a process that wants to give up the CPU. In this section we’ll examine the mechanics of switching between a kernel thread and a scheduler thread.

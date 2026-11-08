@@ -14,6 +14,8 @@
 
 ![](./figures/figure-1.1.png)
 
+*图 1.1：内核与两个用户进程。*
+
 > As Figure 1.1 shows, xv6 takes the traditional form of a kernel, a special program that provides services to running programs. Each running program, called a process, has memory containing instructions, data, and a stack. The instructions implement the program’s computation. The data are the variables on which the computation acts. The stack organizes the program’s procedure calls. A given computer typically has many processes but only a single kernel.
 
 如图 1.1 所示，xv6 采用传统的 “内核（kernel）” 实现形式，内核可以看成是一个特殊的 “程序（program）”，为其他正在运行的程序提供服务。每个正在运行的程序，称为 “进程（process）”，都拥有一块自己的内存，进程的 “指令（instructions）”、“数据（data）” 和 “栈（stack）” 都存放在这块内存中。程序的计算功能通过指令实现，数据是计算操作的变量，程序的 “过程调用（procedure calls）” 通过栈进行组织。一台给定的计算机上通常运行有多个进程，但同时只会运行一个内核。
@@ -49,6 +51,8 @@ Shell 是一个普通的程序，它从用户那里读取命令并执行它们�
 一个进程可以调用系统调用 `fork` 创建一个新的进程。`fork` 会将调用进程的内存中的内容完整地复制一份到新建进程的内存中：复制的内容包括调用进程的指令、数据和栈。`fork` 在原进程和新进程中都会返回。在原进程中，`fork` 返回新进程的 PID。在新进程中，`fork` 返回零。原进程和新进程通常被称为 *父进程（parent）* 和 *子进程（child）*。
 
 ![](./figures/figure-1.2.png)
+
+*图 1.2：xv6 的系统调用。除特别说明外，这些调用在无错误时返回 0，出错时返回 -1。*
 
 > For example, consider the following program fragment written in the C programming language [7]:
 

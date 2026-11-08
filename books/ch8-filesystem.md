@@ -26,6 +26,8 @@ xv6 的文件系统支持 “类 Unix（Unix-like）” 的 “文件（file）�
 
 ![](./figures/figure-8.1.png)
 
+*图 8.1：xv6 文件系统的分层结构。*
+
 > The xv6 file system implementation is organized in seven layers, shown in Figure 8.1. The disk layer reads and writes blocks on an virtio hard drive. The buffer cache layer caches disk blocks and synchronizes access to them, making sure that only one kernel process at a time can modify the data stored in any particular block. The logging layer allows higher layers to wrap updates to several blocks in a *transaction*, and ensures that the blocks are updated atomically in the face of crashes (i.e., all of them are updated or none). The inode layer provides individual files, each represented as an inode with a unique i-number and some blocks holding the file’s data. The directory layer implements each directory as a special kind of inode whose content is a sequence of directory entries, each of which contains a file’s name and i-number. The pathname layer provides hierarchical path names like `/usr/rtm/xv6/fs.c`, and resolves them with recursive lookup. The file descriptor layer abstracts many Unix resources (e.g., pipes, devices, files, etc.) using the file system interface, simplifying the lives of application programmers.
 
 （译者注：原文称呼磁盘上的块为 block，称呼对应的内存中的副本为 buffer。本译文中将直接使用以示区分并不再翻译为中文。）
@@ -45,6 +47,8 @@ xv6 的文件系统实现分为七层，如图 8.1 所示。“磁盘（Disk）�
 本章的其余部分将从 “缓存（buffer cache）” 层开始逐个讨论每一层。注意那些在较低层上精心实现的抽象接口是如何简化了较高层的设计。
 
 ![](./figures/figure-8.2.png)
+
+*图 8.2：xv6 文件系统的结构。*
 
 ## 8.2 缓存层（Buffer cache layer）
 
@@ -293,6 +297,8 @@ inode 表（即 `itable`）仅存储内核代码或数据结构中 C 指针指�
 ## 8.10 代码讲解：索引节点的内容（Code: Inode content）
 
 ![](./figures/figure-8.3.png)
+
+*图 8.3：文件在磁盘上的表示。*
 
 > The on-disk inode structure, `struct dinode`, contains a size and an array of block numbers (see Figure 8.3). The inode data is found in the blocks listed in the `dinode`’s `addrs` array. The first `NDIRECT` blocks of data are listed in the first `NDIRECT` entries in the array; these blocks are called *direct* blocks. The next `NINDIRECT` blocks of data are listed not in the inode but in a data block called the *indirect block*. The last entry in the `addrs` array gives the address of the indirect block. Thus the first 12 kB (`NDIRECT x BSIZE`) bytes of a file can be loaded from blocks listed in the inode, while the next `256` kB (`NINDIRECT x BSIZE`) bytes can only be loaded after consulting the indirect block. This is a good on-disk representation but a complex one for clients. The function `bmap` manages the representation so that higher-level routines, such as `readi` and `writei`, which we will see shortly, do not need to manage this complexity. `bmap` returns the disk block number of the `bn`’th data block for the inode `ip`. If `ip` does not have such a block yet, `bmap` allocates one.
 

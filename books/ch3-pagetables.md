@@ -16,6 +16,8 @@ xv6 基于 RISC-V Sv39 运行，这意味着它只使用一个 64 位虚拟地�
 
 ![](./figures/figure-3.1.png)
 
+*图 3.1：RISC-V 的虚拟地址与物理地址，以及简化的逻辑页表。*
+
 > In Sv39 RISC-V, the top 25 bits of a virtual address are not used for translation. The physical address also has room for growth: there is room in the PTE format for the physical page number to grow by another 10 bits. The designers of RISC-V chose these numbers based on technology predictions. 2<sup>39</sup> bytes is 512 GB, which should be enough address space for applications running on RISC-V computers. 2<sup>56</sup> is enough physical memory space for the near future to fit many I/O devices and RAM chips. If more is needed, the RISC-V designers have defined Sv48 with 48-bit virtual addresses [3].
 
 在 Sv39 RISC-V 中，虚拟地址的高 25 位不参与地址转换。物理地址范围也有进一步扩展的空间，这体现在 PTE 中还有 10 个比特位没有使用，可以用来扩展物理页的编号长度（译者注：PTE 总长度为 64 个比特，PPN 占 44 位，Flags 占 10 位）。RISC-V 的设计者基于技术上的考量选择了这些数字。2<sup>39</sup> 字节对应 512 GB，这个虚拟地址空间大小应该足够让应用程序在 RISC-V 计算机上运行。2<sup>56</sup> 字节大小的物理内存空间在不久的将来足以支持可能出现的 I/O 设备和 RAM 芯片。如果需要更多，RISC-V 规范的设计人员还定义了 Sv48 模式，它会使用 64 位虚拟地址中的 48 个比特位来表达有效虚拟地址。
@@ -38,6 +40,8 @@ xv6 基于 RISC-V Sv39 运行，这意味着它只使用一个 64 位虚拟地�
 
 ![](./figures/figure-3.2.png)
 
+*图 3.2：RISC-V 地址翻译的详细过程。*
+
 > Each PTE contains flag bits that tell the paging hardware how the associated virtual address is allowed to be used. `PTE_V` indicates whether the PTE is present: if it is not set, a reference to the page causes an exception (i.e., is not allowed). `PTE_R` controls whether instructions are allowed to read to the page. `PTE_W` controls whether instructions are allowed to write to the page. `PTE_X` controls whether the CPU may interpret the content of the page as instructions and execute them. `PTE_U` controls whether instructions in user mode are allowed to access the page; if `PTE_U` is not set, the PTE can be used only in supervisor mode. Figure 3.2 shows how it all works. The flags and all other page hardware-related structures are defined in (kernel/riscv.h)
 
 每个 PTE 包含一些标志位，这些标志位用于告诉分页硬件如何访问和使用对应的虚拟地址。标志位 `PTE_V` 说明该条 PTE 是否有效：如果它没有被设置，对该页的引用会导致异常（即不允许访问该页）。标志位 `PTE_R` 指示是否允许指令读取该页。标志位 `PTE_W` 控制是否允许指令写入该页。标志位 `PTE_X` 控制处理器是否可以从该页读取指令并解释执行。标志位 `PTE_U` 控制用户模式下的指令是否允许访问该页；如果没有设置 `PTE_U`，该 PTE 只能在管理员模式下被访问。图 3.2 显示了具体的细节定义。标志位常量和所有其他与页硬件相关的结构体都定义在（kernel/riscv.h）中。
@@ -55,6 +59,8 @@ xv6 基于 RISC-V Sv39 运行，这意味着它只使用一个 64 位虚拟地�
 这里再强调一下本书中用到的一些术语。*物理内存（Physical memory）* 是指 RAM 中的存储单元。物理内存中的每个字节有一个地址，称为 *物理地址（physical address）*。指令中涉及地址时（譬如加载，存储，跳转以及函数调用）用的都是虚拟地址，分页硬件将其转换为物理地址，然后将其发送到 RAM 硬件去执行实际的读写。所谓的一个 *地址空间（address space）* 是指在一个给定页表中有效映射的一段虚拟地址范围；xv6 中每个进程都有一个独立的用户地址空间，而 xv6 的内核也同样有它自己的地址空间。*用户内存（User memory）* 指的是一个进程的用户地址空间以及进程的页表允许进程访问的物理内存范围。*虚拟内存（Virtual memory）* 则指的是通过管理和使用页表实现隔离的概念和技术。
 
 ![](./figures/figure-3.3.png)
+
+*图 3.3：左侧为 xv6 的内核地址空间，RWX 表示 PTE 的读、写、执行权限；右侧为 xv6 期望看到的 RISC-V 物理地址空间。*
 
 ## 3.2 内核地址空间（Kernel address space）
 
@@ -183,6 +189,8 @@ xv6 为用户栈分配了一个物理页，（图 3.4）上显示了执行 `exec
 为了检测用户栈是否溢出，xv6 在栈的正下方放置一个不可访问的保护页，同时清除了该保护页的 `PTE_U` 标志。如果用户栈溢出，即进程尝试访问栈区下方的虚拟地址，将触发硬件产生 page-fault 异常，因为该保护页被禁止在用户模式下被程序访问。真实世界中的操作系统也可能会在用户栈溢出时自动为其分配更多内存。
 
 ![](./figures/figure-3.4.png)
+
+*图 3.4：进程的用户地址空间及其初始栈。*
 
 > When a process asks xv6 for more user memory, xv6 grows the process’s heap. Xv6 first uses `kalloc` to allocate physical pages. It then adds PTEs to the process’s page table that point to the new physical pages. Xv6 sets the `PTE_W`, `PTE_R`, `PTE_U`, and `PTE_V` flags in these PTEs. Most processes do not use the entire user address space; xv6 leaves `PTE_V` clear in unused PTEs.
 

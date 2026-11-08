@@ -18,6 +18,8 @@ xv6 视具体情况使用了多种并发控制技术；这类技术还有很多�
 
 ![](./figures/figure-6.1.png)
 
+*图 6.1：简化的 SMP（对称多处理）体系结构。*
+
 ## 6.1 竞争（Races）
 
 > As an example of why we need locks, consider two processes with exited children calling `wait` on two different CPUs. `wait` frees the child’s memory. Thus on each CPU, the kernel will call `kfree` to free the children’s memory pages. The kernel allocator maintains a linked list: `kalloc()` (kernel/kalloc.c:69) pops a page of memory from a list of free pages, and `kfree()` (kernel/kalloc.c:47) pushes a page onto the free list. For best performance, we might hope that the `kfree`s of the two parent processes would execute in parallel without either having to wait for the other, but this would not be correct given xv6’s `kfree` implementation.
@@ -49,6 +51,8 @@ xv6 视具体情况使用了多种并发控制技术；这类技术还有很多�
 ```
 
 ![](./figures/figure-6.2.png)
+
+*图 6.2：竞态示例。*
 
 > This implementation is correct if executed in isolation. However, the code is not correct if more than one copy executes concurrently. If two CPUs execute `push` at the same time, both might execute line 15 as shown in Fig 6.1, before either executes line 16, which results in an incorrect outcome as illustrated by Figure 6.2. There would then be two list elements with `next` set to the former value of `list`. When the two assignments to `list` happen at line 16, the second one will overwrite the first; the element involved in the first assignment will be lost.
 
@@ -166,6 +170,8 @@ xv6 在很多地方使用锁来避免竞争。如上所述，`kalloc` (kernel/ka
 后续章节在讲解 xv6 的各个部分时，会涉及到 xv6 使用锁处理并发的示例。作为预览，图 6.3 列出了 xv6 中定义的所有锁。
 
 ![](./figures/figure-6.3.png)
+
+*图 6.3：xv6 中的锁。*
 
 ## 6.4 死锁和加锁的顺序（Deadlock and lock ordering）
 
