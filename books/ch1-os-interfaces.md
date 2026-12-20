@@ -8,9 +8,9 @@
 
 操作系统通过一套 “接口（interfaces，译者注：一个接口可以理解成一个函数调用，譬如典型的文件操作 `open`，`read` 和 `write`）” 向应用程序提供服务。设计一个良好的接口是很困难的事情。一方面，我们希望一个接口是简单的并且功能单一，因为这样更利于正确地实现。另一方面，我们可能倾向于为应用程序提供许多复杂的功能特性。解决这个矛盾的诀窍在于设计接口时，基于一些良好的机制，保证单个接口简单可靠，同时将它们组合起来又可以实现复杂的功能，从而提供良好的通用性。
 
-> This book uses a single operating system as a concrete example to illustrate operating system concepts. That operating system, xv6, provides the basic interfaces introduced by Ken Thompson and Dennis Ritchie’s Unix operating system [17], as well as mimicking Unix’s internal design. Unix provides a narrow interface whose mechanisms combine well, offering a surprising degree of generality. This interface has been so successful that modern operating systems—BSD, Linux, macOS, Solaris, and even, to a lesser extent, Microsoft Windows—have Unix-like interfaces. Understanding xv6 is a good start toward understanding any of these systems and many others.
+> This book uses a single operating system as a concrete example to illustrate operating system concepts. That operating system, xv6, provides the basic interfaces introduced by Ken Thompson and Dennis Ritchie’s Unix operating system [14], as well as mimicking Unix’s internal design. Unix provides a narrow interface whose mechanisms combine well, offering a surprising degree of generality. This interface has been so successful that modern operating systems—BSD, Linux, Mac OS X, Solaris, and even, to a lesser extent, Microsoft Windows—have Unix-like interfaces. Understanding xv6 is a good start toward understanding any of these systems and many others.
 
-本书以一个操作系统作为具体的例子来阐述操作系统的概念。这个操作系统就是 xv6，它提供了 Ken Thompson 和 Dennis Ritchie 在开发 Unix 时引入的一套基本的接口 [17]，同时模仿了 Unix 的内部设计。Unix 提供了一套很精简的接口，通过组合使用这套接口，可以实现令人惊讶的通用性。这个接口非常成功，现代的操作系统，譬如 BSD、Linux、Mac OSX、Solaris，甚至在一定程度上，连 Microsoft 的 Windows 都提供了这些和 Unix 相似的接口（统称为 Unix-like interfaces）。学好 xv6 能为理解这些系统和其他更多的系统打下良好的基础。
+本书以一个操作系统作为具体的例子来阐述操作系统的概念。这个操作系统就是 xv6，它提供了 Ken Thompson 和 Dennis Ritchie 的 Unix 操作系统引入的一套基本的接口 [14]，同时模仿了 Unix 的内部设计。Unix 提供了一套很精简的接口，通过组合使用这套接口，可以实现令人惊讶的通用性。这个接口非常成功，现代的操作系统，譬如 BSD、Linux、Mac OS X、Solaris，甚至在一定程度上，连 Microsoft 的 Windows 都提供了这些和 Unix 相似的接口（统称为 Unix-like interfaces）。学好 xv6 能为理解这些系统和其他更多的系统打下良好的基础。
 
 ![](./figures/figure-1.1.png)
 
@@ -24,13 +24,13 @@
 
 当一个进程需要请求一个内核服务时，它会调用一个 “系统调用（system call）”，而系统调用就是操作系统所提供的一套接口中的一个实例。内核执行系统调用，完成服务并返回。因此，我们可以认为一个进程在 “用户空间（user space）” 和 “内核空间（kernel space）” 之间交替运行。
 
-> As described in detail in subsequent chapters, the kernel uses the hardware protection mechanisms provided by a CPU (This text generally refers to the hardware element that executes a computation with the term CPU, an acronym) to ensure that each process executing in user space can access only its own memory. The kernel executes with the hardware privileges required to implement these protections; user programs execute without those privileges. When a user program invokes a system call, the hardware raises the privilege level and starts executing a pre-arranged function in the kernel.
+> The kernel uses the hardware protection mechanisms provided by a CPU to ensure that each process executing in user space can access only its own memory. The kernel executes with the hardware privileges required to implement these protections; user programs execute without those privileges. When a user program invokes a system call, the hardware raises the privilege level and starts executing a pre-arranged function in the kernel.
 
-正如在接下里的章节中所介绍的那样，内核使用 CPU (本文通常用 “CPU” 来指代执行计算的硬件元素，这是一个术语) 提供的硬件保护机制来确保每个在用户空间执行的进程只能访问它自己的内存。内核运行时拥有访问硬件的权限，这实现了对硬件的保护；而用户程序执行时没有这些权限。当用户程序调用系统调用时，硬件会提升权限级别，并开始执行内核中预先安排好的函数。
+内核使用 CPU 提供的硬件保护机制来确保每个在用户空间执行的进程只能访问它自己的内存。内核运行时拥有实现这些保护所需的硬件权限；而用户程序执行时没有这些权限。当用户程序调用系统调用时，硬件会提升权限级别，并开始执行内核中预先安排好的函数。
 
-> The collection of system calls that a kernel provides is the interface that user programs see. The xv6 kernel provides a subset of the services and system calls that Unix kernels traditionally offer.
+> The collection of system calls that a kernel provides is the interface that user programs see. The xv6 kernel provides a subset of the services and system calls that Unix kernels traditionally offer. Figure 1.2 lists all of xv6’s system calls.
 
-内核提供的系统调用集合正是用户程序看到的接口。xv6 作为一个内核实现了传统 Unix 内核提供的服务和系统调用的子集。
+内核提供的系统调用集合正是用户程序看到的接口。xv6 作为一个内核实现了传统 Unix 内核提供的服务和系统调用的子集。图 1.2 列出了 xv6 的所有系统调用。
 
 > The rest of this chapter outlines xv6’s services—processes, memory, file descriptors, pipes, and a file system—and illustrates them with code snippets and discussions of how the shell, Unix’s command-line user interface, uses them. The shell’s use of system calls illustrates how carefully they have been designed.
 
@@ -42,21 +42,21 @@ Shell 是一个普通的程序，它从用户那里读取命令并执行它们�
 
 ## 1.1 进程和内存（Processes and memory）
 
-> An xv6 process consists of user-space memory (instructions, data, and stack) and per-process state private to the kernel. Xv6 *time-shares* processes: it transparently switches the available CPUs among the set of processes waiting to execute. When a process is not executing, xv6 saves the process’s CPU registers, restoring them when it next runs the process. The kernel associates a process identifier, or `PID`, with each process.
+> An xv6 process consists of user-space memory (instructions, data, and stack) and per-process state private to the kernel. Xv6 *time-shares* processes: it transparently switches the available CPUs among the set of processes waiting to execute. When a process is not executing, xv6 saves its CPU registers, restoring them when it next runs the process. The kernel associates a process identifier, or `PID`, with each process.
 
 一个 xv6 进程由用户空间内存（用于存放指令、数据和实现栈）以及内核私有的每个进程的状态组成。xv6 对进程进行 *分时共享（time-shares）*：它透明地在等待执行的多个进程之间切换 CPU。当某个进程未执行时，xv6 会保存该进程的 CPU 寄存器值，并在下次运行该进程时恢复它们。内核为每个进程指定一个 “进程标识符（process identifier）”，即 `PID`。
 
-> A process may create a new process using the `fork` system call. `fork` gives the new process an exact copy of the calling process’s memory: it copies the instructions, data, and stack of the calling process into the new process’s memory. `fork` returns in both the original and new processes. In the original process, `fork` returns the new process’s PID. In the new process, `fork` returns zero. The original and new processes are often called the *parent* and *child*.
+> A process may create a new process using the `fork` system call. `fork` creates a new process, called the *child* process, with exactly the same memory contents as the calling process, called the *parent* process. `fork` returns in both the parent and the child. In the parent, `fork` returns the child’s PID; in the child, `fork` returns zero.
 
-一个进程可以调用系统调用 `fork` 创建一个新的进程。`fork` 会将调用进程的内存中的内容完整地复制一份到新建进程的内存中：复制的内容包括调用进程的指令、数据和栈。`fork` 在原进程和新进程中都会返回。在原进程中，`fork` 返回新进程的 PID。在新进程中，`fork` 返回零。原进程和新进程通常被称为 *父进程（parent）* 和 *子进程（child）*。
+一个进程可以调用系统调用 `fork` 创建一个新的进程。`fork` 会创建一个新进程，称为 *子进程（child process）*，其内存内容与调用进程（称为 *父进程（parent process）*）完全相同。`fork` 在父进程和子进程中都会返回。在父进程中，`fork` 返回子进程的 PID；在子进程中，`fork` 返回零。
 
 ![](./figures/figure-1.2.png)
 
 *图 1.2：xv6 的系统调用。除特别说明外，这些调用在无错误时返回 0，出错时返回 -1。*
 
-> For example, consider the following program fragment written in the C programming language [7]:
+> For example, consider the following program fragment written in the C programming language [6]:
 
-例如，参考下面用 C 语言编写的程序片段 [7]：
+例如，参考下面用 C 语言编写的程序片段 [6]：
 
 ```c
 int pid = fork();
@@ -85,9 +85,9 @@ parent: child=1234
 child: exiting
 ```
 
-> might come out in either order (or even intermixed), depending on whether the parent or child gets to its `printf` call first. After the child exits, the parent’s `wait` returns, causing the parent to print
+> might come out in either order, depending on whether the parent or child gets to its `printf` call first. After the child exits, the parent’s `wait` returns, causing the parent to print
 
-以上打印可能会以任意顺序（甚至混杂方式）输出，具体取决于父进程还是子进程先执行 `printf` 调用。子进程退出后，父进程的 `wait` 返回，导致父进程打印:
+以上打印可能会以任意顺序输出，具体取决于父进程还是子进程先执行 `printf` 调用。子进程退出后，父进程的 `wait` 返回，导致父进程打印:
 
 ```shell
 parent: child 1234 is done
@@ -97,9 +97,9 @@ parent: child 1234 is done
 
 尽管子进程最初与父进程拥有相同的内存内容，但父进程和子进程在不同的内存和寄存器中执行：更改其中一个进程的变量不会影响另一个进程。例如，当 `wait` 的返回值存储到父进程的 `pid` 中时，它不会更改子进程中的变量 `pid`。子进程中的 `pid` 值仍然为零。
 
-> The `exec` system call replaces the calling process’s memory with a new memory image loaded from a file stored in the file system. The file must have a particular format, which specifies which part of the file holds instructions, which part is data, at which instruction to start, etc. Xv6 uses the ELF format, which Chapter 3 discusses in more detail. Usually the file is the result of compiling a program’s source code. When `exec` succeeds, it does not return to the calling program; instead, the instructions loaded from the file start executing at the entry point declared in the ELF header. `exec` takes two arguments: the name of the file containing the executable and an array of string arguments. For example:
+> The `exec` system call replaces the calling process’s memory with a new memory image loaded from a file stored in the file system. The file must have a particular format, which specifies which part of the file holds instructions, which part is data, at which instruction to start, etc. xv6 uses the ELF format, which Chapter 3 discusses in more detail. When `exec` succeeds, it does not return to the calling program; instead, the instructions loaded from the file start executing at the entry point declared in the ELF header. `exec` takes two arguments: the name of the file containing the executable and an array of string arguments. For example:
 
-`exec` 系统调用将调用进程的内存替换为从文件系统中存储的文件中加载的新内容。该文件必须具有特定的格式，该格式指定了文件的哪部分包含指令、哪部分包含数据、从哪条指令开始执行等等。xv6 使用 ELF 格式，第 3 章将对此进行更详细的讨论。通常，该文件是编译程序源代码的输出结果。当 `exec` 成功执行时，调用它的程序不会返回；而是加载文件中的指令，并从文件的 ELF 头中声明的入口点开始执行加载后的指令。`exec` 接受两个参数：包含可执行文件的文件名和一个字符串形式的参数数组。例如：
+`exec` 系统调用将调用进程的内存替换为从文件系统中存储的文件中加载的新内存映像。该文件必须具有特定的格式，该格式指定了文件的哪部分包含指令、哪部分包含数据、从哪条指令开始执行等等。xv6 使用 ELF 格式，第 3 章将对此进行更详细的讨论。当 `exec` 成功执行时，调用它的程序不会返回；而是加载文件中的指令，并从 ELF 头中声明的入口点开始执行加载后的指令。`exec` 接受两个参数：包含可执行文件的文件名和一个字符串形式的参数数组。例如：
 
 ```c
 char *argv[3];
@@ -115,17 +115,17 @@ printf("exec error\n");
 
 此代码片段将调用程序替换为程序 `/bin/echo` 的实例，该实例运行时使用参数列表 `echo hello`。大多数程序会忽略参数数组的第一个元素，通常情况下，该元素是程序的名称。
 
-> The xv6 shell uses the above calls to run programs on behalf of users. The main structure of the shell is simple; see `main` (user/sh.c:146). The main loop reads a line of input from the user with `getcmd`. Then it calls `fork`, which creates a copy of the shell process. The parent calls `wait`, while the child runs the command. For example, if the user had typed “`echo hello`” to the shell, `runcmd` would have been called with “`echo hello`” as the argument. `runcmd` (user/sh.c:55) runs the actual command. For “`echo hello`”, it would call `exec` (user/sh.c:79). If `exec` succeeds then the child will execute instructions from `echo` instead of `runcmd`. At some point `echo` will call `exit`, which will cause the parent to return from `wait` in `main` (user/sh.c:146).
+> The xv6 shell uses the above calls to run programs on behalf of users. The main structure of the shell is simple; see `main` (user/sh.c:145). The main loop reads a line of input from the user with `getcmd`. Then it calls `fork`, which creates a copy of the shell process. The parent calls `wait`, while the child runs the command. For example, if the user had typed “`echo hello`” to the shell, `runcmd` would have been called with “`echo hello`” as the argument. `runcmd` (user/sh.c:58) runs the actual command. For “`echo hello`”, it would call `exec` (user/sh.c:78). If `exec` succeeds then the child will execute instructions from `echo` instead of `runcmd`. At some point `echo` will call `exit`, which will cause the parent to return from `wait` in `main` (user/sh.c:145).
 
-xv6 的 shell 使用上述调用来代表用户运行程序。shell 的主要结构很简单；参见 `main` (user/sh.c:146)。主循环使用 `getcmd` 从用户那里读取一行输入。然后它调用 `fork`，创建 shell 进程的副本。父进程调用 `wait`，而子进程运行命令。例如，如果用户在 shell 中输入了“echo hello”，则会以 “`echo hello`” 作为参数调用 `runcmd`。`runcmd` (user/sh.c:55) 运行实际命令。对于 “`echo hello`”，它将调用 `exec` (user/sh.c:79)。如果 `exec` 成功，则子进程将执行来自 `echo` 而不是 `runcmd` 的指令。在某些时候，`echo` 将调用 `exit`，这将导致父进程从 `main` 中的 `wait` 返回（user/sh.c:146）。
+xv6 的 shell 使用上述调用来代表用户运行程序。shell 的主要结构很简单；参见 `main` (user/sh.c:145)。主循环使用 `getcmd` 从用户那里读取一行输入。然后它调用 `fork`，创建 shell 进程的副本。父进程调用 `wait`，而子进程运行命令。例如，如果用户在 shell 中输入了“echo hello”，则会以 “`echo hello`” 作为参数调用 `runcmd`。`runcmd` (user/sh.c:58) 运行实际命令。对于 “`echo hello`”，它将调用 `exec` (user/sh.c:78)。如果 `exec` 成功，则子进程将执行来自 `echo` 而不是 `runcmd` 的指令。在某些时候，`echo` 将调用 `exit`，这将导致父进程从 `main` 中的 `wait` 返回（user/sh.c:145）。
 
 > You might wonder why `fork` and `exec` are not combined in a single call; we will see later that the shell exploits the separation in its implementation of I/O redirection. To avoid the wastefulness of creating a duplicate process and then immediately replacing it (with `exec`), operating kernels optimize the implementation of `fork` for this use case by using virtual memory techniques such as copy-on-write (see Section 4.6).
 
 你可能想知道为什么 `fork` 和 `exec` 不合并实现为一个系统调用；稍后我们将看到，shell 在实现 “输入/输出重定向（I/O redirection）” 中利用了这种分离设计。为了避免创建并复制进程后立即调用 `exec` 导致进程内存又被替换所导致的浪费，操作系统内核针对这种情况会优化 `fork` 的实现，并使用了虚拟内存技术，例如 “写时复制（copy-on-write）”（具体参见第 4.6 节）。
 
-> Xv6 allocates most user-space memory implicitly: `fork` allocates the memory required for the child’s copy of the parent’s memory, and `exec` allocates enough memory to hold the executable file. A process that needs more memory at run-time (perhaps for `malloc`) can call `sbrk(n)` to grow its data memory by `n` zero bytes; `sbrk` returns the location of the new memory.
+> Xv6 allocates most user-space memory implicitly: `fork` allocates the memory required for the child’s copy of the parent’s memory, and `exec` allocates enough memory to hold the executable file. A process that needs more memory at run-time (perhaps for `malloc`) can call `sbrk(n)` to grow its data memory by `n` bytes; `sbrk` returns the location of the new memory.
 
-xv6 会隐式分配大部分用户空间内存：`fork` 会分配子进程复制父进程内存所需的内存，`exec` 则会分配足够的内存来保存可执行文件。如果进程在运行时需要更多内存（例如用于 `malloc`），可以调用 `sbrk(n)` 来增加 `n` 个零字节的数据内存；`sbrk` 会返回新内存的位置。
+xv6 会隐式分配大部分用户空间内存：`fork` 会分配子进程复制父进程内存所需的内存，`exec` 则会分配足够的内存来保存可执行文件。如果进程在运行时需要更多内存（例如用于 `malloc`），可以调用 `sbrk(n)` 来增加 `n` 个字节的数据内存；`sbrk` 会返回新内存的位置。
 
 ## 1.2 输入/输出和文件描述符（I/O and File descriptors）
 
@@ -133,11 +133,11 @@ xv6 会隐式分配大部分用户空间内存：`fork` 会分配子进程复制
 
 *文件描述符（file descriptor）* 是一个小整数，用来代表一个进程可以对其读取或写入的由内核管理的对象。进程可以通过打开文件、目录或设备，创建管道或复制现有描述符来获取文件描述符。为了简单起见，我们通常将文件描述符所引用的对象称为 “文件（file）”；文件描述符通过抽象隐藏了文件、管道和设备之间的差异，使它们看起来都像字节流。我们将 “输入（input）” 和 “输出（output）” 简称为 *I/O*。
 
-> Internally, the xv6 kernel uses the file descriptor as an index into a per-process table, so that every process has a private space of file descriptors starting at zero. By convention, a process reads from file descriptor 0 (standard input), writes output to file descriptor 1 (standard output), and writes error messages to file descriptor 2 (standard error). As we will see, the shell exploits the convention to implement I/O redirection and pipelines. The shell ensures that it always has three file descriptors open (user/sh.c:152), which are by default file descriptors for the console.
+> Internally, the xv6 kernel uses the file descriptor as an index into a per-process table, so that every process has a private space of file descriptors starting at zero. By convention, a process reads from file descriptor 0 (standard input), writes output to file descriptor 1 (standard output), and writes error messages to file descriptor 2 (standard error). As we will see, the shell exploits the convention to implement I/O redirection and pipelines. The shell ensures that it always has three file descriptors open (user/sh.c:151), which are by default file descriptors for the console.
 
-在内部实现中，xv6 内核使用文件描述符作为一个表的索引（这个表每个进程都有一个），因此每个进程都有一个私有的从零开始的文件描述符空间。按照惯例，进程从文件描述符 0（“标准输入（standard input）”）读取输入，将输出写入文件描述符 1（“标准输出（standard output）”），并将错误信息写入文件描述符 2（“标准出错（standard error）”）。正如我们将看到的，shell 利用这个惯例来实现 I/O 重定向和管道。shell 确保始终打开了这三个文件描述符（user/sh.c:152），默认情况下，它们是控制台的文件描述符。
+在内部实现中，xv6 内核使用文件描述符作为一个表的索引（这个表每个进程都有一个），因此每个进程都有一个私有的从零开始的文件描述符空间。按照惯例，进程从文件描述符 0（“标准输入（standard input）”）读取输入，将输出写入文件描述符 1（“标准输出（standard output）”），并将错误信息写入文件描述符 2（“标准出错（standard error）”）。正如我们将看到的，shell 利用这个惯例来实现 I/O 重定向和管道。shell 确保始终打开了这三个文件描述符（user/sh.c:151），默认情况下，它们是控制台的文件描述符。
 
-> The `read` and `write` system calls read bytes from and write bytes to open files named by file descriptors. The call `read(fd, buf, n)` reads at most `n` bytes from the file descriptor `fd``, copies them into `buf`, and returns the number of bytes read. Each file descriptor that refers to a file has an offset associated with it. `read` reads data from the current file offset and then advances that offset by the number of bytes read: a subsequent `read` will return the bytes following the ones returned by the first read. When there are no more bytes to read, `read` returns zero to indicate the end of the file.
+> The `read` and `write` system calls read bytes from and write bytes to open files named by file descriptors. The call `read(fd, buf, n)` reads at most `n` bytes from the file descriptor `fd`, copies them into `buf`, and returns the number of bytes read. Each file descriptor that refers to a file has an offset associated with it. `read` reads data from the current file offset and then advances that offset by the number of bytes read: a subsequent `read` will return the bytes following the ones returned by the first read. When there are no more bytes to read, `read` returns zero to indicate the end of the file.
 
 `read` 和 `write` 这两个系统调用分别从通过文件描述符参数指定的已打开的文件中读取和写入字节。`read(fd, buf, n)` 调用从文件描述符 `fd` 读取最多 `n` 个字节，将它们复制到 `buf` 中，并返回读取的字节数。每个引用文件的文件描述符都有一个与其关联的偏移量。`read` 从当前文件偏移量读取数据，然后将该偏移量向文件末尾移动读取的字节数：下一次 `read` 将返回上一次读取返回的字节数之后的字节。当没有更多字节可读取时，`read` 返回零以指示遇到了文件结尾。
 
@@ -178,7 +178,7 @@ for(;;){
 
 > File descriptors and `fork` interact to make I/O redirection easy to implement. `fork` copies the parent’s file descriptor table along with its memory, so that the child starts with exactly the same open files as the parent. The system call `exec` replaces the calling process’s memory but preserves its file table. This behavior allows the shell to implement *I/O redirection* by forking, reopening chosen file descriptors in the child, and then calling `exec` to run the new program. Here is a simplified version of the code a shell runs for the command `cat < input.txt`:
 
-利用文件描述符和 `fork` 可以简化 I/O 重定向的实现。`fork` 会复制父进程的文件描述符表及其内存，这样子进程从一开始就打开了与父进程完全相同的文件。系统调用 `exec` 会替换调用它的进程的内存，但保留了其原先的文件表。此行为允许 shell 在执行完 `fork` 后在子进程中重新打开指定的文件描述符，然后调用 `exec` 运行新程序来实现 *I/O 重定向 (redirection)*。以下是对应在 Shell 中运行命令 `cat < input.txt` 的代码的简化版本：
+利用文件描述符和 `fork` 可以简化 I/O 重定向的实现。`fork` 会复制父进程的文件描述符表及其内存，这样子进程从一开始就打开了与父进程完全相同的文件。系统调用 `exec` 会替换调用它的进程的内存，但保留了其原先的文件表。此行为允许 shell 在 `fork` 之后在子进程中重新打开指定的文件描述符，然后调用 `exec` 运行新程序来实现 *I/O 重定向 (redirection)*。以下是对应在 Shell 中运行命令 `cat < input.txt` 的代码的简化版本：
 
 ```c
 char *argv[2];
@@ -196,9 +196,9 @@ if(fork() == 0) {
 
 子进程关闭文件描述符 0 后，因为 0 将是最小的可用文件描述符，所以内核会保证 `open` 重新打开 `input.txt` 时得到的文件描述符还是 0。随后调用 `exec` 执行 `cat` 时所使用的文件描述符 0（标准输入）将对应 `input.txt`。这些代码不会影响父进程打开的文件描述符，因为它只修改了子进程的描述符。
 
-> The code for I/O redirection in the xv6 shell works in exactly this way (user/sh.c:83). Recall that at this point in the code the shell has already forked the child shell and that `runcmd` will call `exec` to load the new program.
+> The code for I/O redirection in the xv6 shell works in exactly this way (user/sh.c:82). Recall that at this point in the code the shell has already forked the child shell and that `runcmd` will call `exec` to load the new program.
 
-xv6 中 shell 的 I/O 重定向代码正是如此工作的 (user/sh.c:83)。回想一下，此时 shell 已经 fork 了子 shell，并且 `runcmd` 将调用 `exec` 来加载新程序。
+xv6 中 shell 的 I/O 重定向代码正是如此工作的 (user/sh.c:82)。回想一下，此时 shell 已经 fork 了子 shell，并且 `runcmd` 将调用 `exec` 来加载新程序。
 
 > The second argument to `open` consists of a set of flags, expressed as bits, that control what `open` does. The possible values are defined in the file control (fcntl) header (kernel/fcntl.h:1-5): `O_RDONLY`, `O_WRONLY`, `O_RDWR`, `O_CREATE`, and `O_TRUNC`, which instruct `open` to open the file for reading, or for writing, or for both reading and writing, to create the file if it doesn’t exist, and to truncate the file to zero length.
 
@@ -283,9 +283,9 @@ if(fork() == 0) {
 
 如果管道中没有数据，读端的 `read` 会等待数据写入，或者等待所有指向写入端的文件描述符关闭；在后一种情况下，`read` 将返回 0，就像读到了数据文件的末尾。`read` 会阻塞直到不可能有新数据到达，这也是为什么子进程在执行上述 `wc` 之前需要关闭管道写入端的非常重要的原因之一：如果 `wc` 的某个文件描述符指向管道的写入端，`wc` 将永远退出等待。
 
-> The xv6 shell implements pipelines such as `grep fork sh.c | wc -l` in a manner similar to the above code (user/sh.c:101). The child process creates a pipe to connect the left end of the pipeline with the right end. Then it calls `fork` and `runcmd` for the left end of the pipeline and `fork` and `runcmd` for the right end, and waits for both to finish. The right end of the pipeline may be a command that itself includes a pipe (e.g., `a | b | c`), which itself forks two new child processes (one for `b` and one for `c`). Thus, the shell may create a tree of processes. The leaves of this tree are commands and the interior nodes are processes that wait until the left and right children complete.
+> The xv6 shell implements pipelines such as `grep fork sh.c | wc -l` in a manner similar to the above code (user/sh.c:100). The child process creates a pipe to connect the left end of the pipeline with the right end. Then it calls `fork` and `runcmd` for the left end of the pipeline and `fork` and `runcmd` for the right end, and waits for both to finish. The right end of the pipeline may be a command that itself includes a pipe (e.g., `a | b | c`), which itself forks two new child processes (one for `b` and one for `c`). Thus, the shell may create a tree of processes. The leaves of this tree are commands and the interior nodes are processes that wait until the left and right children complete.
 
-xv6 中的 shell 对管道（例如 `grep fork sh.c | wc -l`）的实现方式（user/sh.c:101）与上述代码类似。子进程创建一个管道，连接管道的两边（译者注：这里的子进程指的是（user/sh.c:169），两边是指上面命令行例子中 “|” 的两边的子命令）。然后，它为管道的两边均调用 `fork` 和 `runcmd`，并等待两者完成。管道的右边可以继续嵌套一个包含管道的命令（例如 `a | b | c`），如果是这样，则该命令自身又会 `fork` 两个新的子进程（一个用于 `b`，一个用于 `c`）。因此，shell 可以构建一个进程树。这棵树的叶子对应的是命令（译者注：每个命令对应创建一个进程），内部节点是等待左右子进程完成的进程。
+xv6 中的 shell 对管道（例如 `grep fork sh.c | wc -l`）的实现方式（user/sh.c:100）与上述代码类似。子进程创建一个管道，连接管道的左右两端（译者注：这里的子进程指的是 shell 为管道两端分别创建的进程）。然后，它为管道的左边调用 `fork` 和 `runcmd`，为管道的右边调用 `fork` 和 `runcmd`，并等待两者完成。管道的右边可以继续嵌套一个包含管道的命令（例如 `a | b | c`），如果是这样，则该命令自身又会 `fork` 两个新的子进程（一个用于 `b`，一个用于 `c`）。因此，shell 可以构建一个进程树。这棵树的叶子对应的是命令（译者注：每个命令对应创建一个进程），内部节点是等待左右子进程完成的进程。
 
 > Pipes may seem no more powerful than temporary files: the pipeline
 
@@ -303,9 +303,9 @@ echo hello world | wc
 echo hello world >/tmp/xyz; wc </tmp/xyz
 ```
 
-> Pipes have at least three advantages over temporary files in this situation. First, pipes automatically clean themselves up; with the file redirection, a shell would have to be careful to remove `/tmp/xyz` when done. Second, pipes can pass arbitrarily long streams of data, while file redirection requires enough free space on disk to store all the data. Third, pipes allow for parallel execution of pipeline stages, while the file approach requires the first program to finish before the second starts.
+> Pipes have at least four advantages over temporary files in this situation. First, pipes automatically clean themselves up; with the file redirection, a shell would have to be careful to remove `/tmp/xyz` when done. Second, pipes can pass arbitrarily long streams of data, while file redirection requires enough free space on disk to store all the data. Third, pipes allow for parallel execution of pipeline stages, while the file approach requires the first program to finish before the second starts. Fourth, if you are implementing inter-process communication, pipes’ blocking reads and writes are more efficient than the non-blocking semantics of files.
 
-在这种情况下，管道至少比临时文件有三个优势。首先，管道会自动清理；而使用文件重定向时，shell 必须小心地在清理完成后删除 `/tmp/xyz`。其次，管道可以传递任意长度的数据流，而文件重定向需要磁盘上有足够的可用空间来存储所有数据。第三，管道允许并行执行各个用 “|” 分隔的部分，而文件方法要求第一个程序在第二个程序启动之前完成。
+在这种情况下，管道至少比临时文件有四个优势。首先，管道会自动清理；而使用文件重定向时，shell 必须小心地在清理完成后删除 `/tmp/xyz`。其次，管道可以传递任意长度的数据流，而文件重定向需要磁盘上有足够的可用空间来存储所有数据。第三，管道允许并行执行各个用 “|” 分隔的部分，而文件方法要求第一个程序在第二个程序启动之前完成。第四，如果你正在实现进程间通信，管道的阻塞式读写比文件的非阻塞语义更高效。
 
 ## 1.4 文件系统（File system）
 
@@ -349,15 +349,16 @@ mknod("/console", 1, 1);
 `fstat` 系统调用根据指定的文件描述符参数找到其对应的 inode，并返回 inode 中的信息。它将 inode 中的信息填充到类型为 `struct stat` 的变量中，该结构体在 `stat.h` (kernel/stat.h) 中定义如下：
 
 ```c
-#define T_DIR 1 // Directory
-#define T_FILE 2 // File
-#define T_DEVICE 3 // Device
+#define T_DIR             1     // Directory
+#define T_FILE            2     // File
+#define T_DEVICE          3     // Device
+
 struct stat {
-  int dev; // File system’s disk device
-  uint ino; // Inode number
-  short type; // Type of file
-  short nlink; // Number of links to file
-  uint64 size; // Size of file in bytes
+    int dev;          //   File system’s disk device
+    uint ino;         //   Inode number
+    short type;       //   Type of file
+    short nlink;      //   Number of links to file
+    uint64 size;      //   Size of file in bytes
 };
 ```
 
@@ -399,27 +400,27 @@ unlink("/tmp/xyz");
 
 Unix 提供了一些可以在 shell 中执行的操作文件的实用程序，例如 `mkdir`、`ln​​` 和 `rm`，它们都是用户级程序。这种设计允许任何人通过添加新的用户级程序来扩展命令行接口。事后看来，这种设计似乎再自然不过了，但与 Unix 同时代设计的其他系统通常会将此类命令内置到 shell 中（甚至将 shell 内置到内核中）。
 
-> One exception is `cd`, which is built into the shell (user/sh.c:161). `cd` must change the current working directory of the shell itself. If `cd` were run as a regular command, then the shell would fork a child process, the child process would run `cd`, and `cd` would change the *child* ’s working directory. The parent’s (i.e., the shell’s) working directory would not change.
+> One exception is `cd`, which is built into the shell (user/sh.c:160). `cd` must change the current working directory of the shell itself. If `cd` were run as a regular command, then the shell would fork a child process, the child process would run `cd`, and `cd` would change the *child* ’s working directory. The parent’s (i.e., the shell’s) working directory would not change.
 
-但有一个例外是 `cd` 命令，它是 shell 内置的（user/sh.c:161）。`cd` 必须更改 shell 本身的当前工作目录。如果 `cd` 作为常规命令运行，shell 会 fork 一个子进程，子进程会运行 `cd`，而 `cd` 只会更改子进程的当前工作目录。父进程（即 shell）的工作目录并不会被改变。
+但有一个例外是 `cd` 命令，它是 shell 内置的（user/sh.c:160）。`cd` 必须更改 shell 本身的当前工作目录。如果 `cd` 作为常规命令运行，shell 会 fork 一个子进程，子进程会运行 `cd`，而 `cd` 只会更改子进程的当前工作目录。父进程（即 shell）的工作目录并不会被改变。
 
 ## 1.5 现实世界（Real world）
 
-> Unix’s combination of “standard” file descriptors, pipes, and convenient shell syntax for operations on them was a major advance in writing general-purpose reusable programs. The idea sparked a culture of “software tools” that was responsible for much of Unix’s power and popularity, and the shell was the first so-called “scripting language.” The Unix system call interface persists today in systems like BSD, Linux, and macOS.
+> Unix’s combination of “standard” file descriptors, pipes, and convenient shell syntax for operations on them was a major advance in writing general-purpose reusable programs. The idea sparked a culture of “software tools” that was responsible for much of Unix’s power and popularity, and the shell was the first so-called “scripting language.” The Unix system call interface persists today in systems like BSD, Linux, and Mac OS X.
 
-Unix 将 “标准（standard）” 文件描述符、管道以及便捷的 shell 语法结合在一起，为编写通用的可复用的程序带来了重大进步。这一理念催生了一种 “软件工具” 文化，这在很大程度上成就了 Unix 的强大功能和受欢迎程度，而 shell 则是第一个所谓的 “脚本语言”。Unix 系统调用接口至今仍被 BSD、Linux 和 macOS 等系统沿用。
+Unix 将 “标准（standard）” 文件描述符、管道以及便捷的 shell 语法结合在一起，为编写通用的可复用的程序带来了重大进步。这一理念催生了一种 “软件工具” 文化，这在很大程度上成就了 Unix 的强大功能和受欢迎程度，而 shell 则是第一个所谓的 “脚本语言”。Unix 系统调用接口至今仍被 BSD、Linux 和 Mac OS X 等系统沿用。
 
-> The Unix system call interface has been standardized through the Portable Operating System Interface (POSIX) standard. Xv6 is *not* POSIX compliant: it is missing many system calls (including basic ones such as `lseek`), and many of the system calls it does provide differ from the standard. Our main goals for xv6 are simplicity and clarity while providing a simple UNIX-like system-call interface. Several people have extended xv6 with a few more system calls and a simple C library in order to run basic Unix programs. Modern kernels, however, provide many more system calls, and many more kinds of kernel services, than xv6. For example, they support networking, windowing systems, user-level threads, drivers for many devices, and so on. Modern kernels evolve continuously and rapidly, and offer many features beyond POSIX.
+> The Unix system call interface has been standardized through the Portable Operating System Interface (POSIX) standard. Xv6 is *not* POSIX compliant: it is missing many system calls (including basic ones such as `lseek`), and many of the system calls it does provide differ from the standard. Our main goals for xv6 are simplicity and clarity while providing a simple UNIX-like system-call interface. Several people have extended xv6 with a few more system calls and a simple C library in order to run basic Unix programs. Modern kernels, however, provide many more system calls, and many more kinds of kernel services, than xv6. For example, they support networking, windowing systems, user-level threads, drivers for many devices, and so on. Modern kernels evolve continuously and rapidly, and offer many features beyond POSIX.
 
 Unix 系统调用接口已经通过 “可移植操作系统接口 (Portable Operating System Interface，简称 POSIX)” 标准实现了标准化。但 xv6 并 *不* 符合 POSIX 标准：它缺少许多系统调用（包括 `lseek` 等基本调用），并且它提供的许多系统调用与标准也不一致。xv6 的主要目标是简洁明了，同时提供一个简单的 “类 UNIX（UNIX-like）” 的系统调用接口。有些人扩展了 xv6，为它添加了更多系统调用和一个简单的 C 库，以便运行基本的 Unix 程序。然而，现代内核提供的系统调用和内核服务种类远多于 xv6。例如，它们支持网络、窗口系统、用户级线程、多种设备的驱动程序等等。现代内核持续快速地发展，并提供了许多超越 POSIX 的功能。
 
-> Unix unified access to multiple types of resources (files, directories, and devices) with a single set of file-name and file-descriptor interfaces. This idea can be extended to more kinds of resources; a good example is Plan 9 [16], which applied the “resources are files” concept to networks, graphics, and more. However, most Unix-derived operating systems have not followed this route.
+> Unix unified access to multiple types of resources (files, directories, and devices) with a single set of file-name and file-descriptor interfaces. This idea can be extended to more kinds of resources; a good example is Plan 9 [13], which applied the “resources are files” concept to networks, graphics, and more. However, most Unix-derived operating systems have not followed this route.
 
-Unix 使用了单一的一组文件名和文件描述符接口统一了对多种资源（包括文件、目录和设备）的访问。这一理念可以扩展到更多类型的资源；Plan 9 [16] 就是一个很好的例子，它将 “资源即文件（resources are files）” 的概念应用于网络、图形等领域。然而，大多数从 Unix 衍生的操作系统并没有遵循这条路线。
+Unix 使用了单一的一组文件名和文件描述符接口统一了对多种资源（包括文件、目录和设备）的访问。这一理念可以扩展到更多类型的资源；Plan 9 [13] 就是一个很好的例子，它将 “资源即文件（resources are files）” 的概念应用于网络、图形等领域。然而，大多数从 Unix 衍生的操作系统并没有遵循这条路线。
 
-> The file system and file descriptors have been powerful abstractions. Even so, there are other models for operating system interfaces. Multics, a predecessor of Unix, abstracted file storage in a way that made it look like memory, producing a very different flavor of interface. The complexity of the Multics design had a direct influence on the designers of Unix, who aimed to build something simpler.
+> The file system and file descriptors have been powerful abstractions. Even so, there are other models for operating system interfaces. Multics, a predecessor of Unix, abstracted file storage in a way that made it look like memory, producing a very different flavor of interface. The complexity of the Multics design had a direct influence on the designers of Unix, who tried to build something simpler.
 
-虽然文件系统和文件描述符的抽象能力已经足够强大，但操作系统的接口设计绝非只有这一种方式。Unix 的前身 Multics 以一种类似于内存的方式对文件存储进行了抽象，从而产生了一种截然不同的接口风格。Multics 在设计上的复杂性直接影响了 Unix 的设计者们，而他们的目标则是希望系统设计变得更简单。
+虽然文件系统和文件描述符的抽象能力已经足够强大，但操作系统的接口设计绝非只有这一种方式。Unix 的前身 Multics 以一种类似于内存的方式对文件存储进行了抽象，从而产生了一种截然不同的接口风格。Multics 在设计上的复杂性直接影响了 Unix 的设计者们，而他们试图构建更简单的东西。
 
 > Xv6 does not provide a notion of users or of protecting one user from another; in Unix terms, all xv6 processes run as root.
 
@@ -434,4 +435,3 @@ Xv6 没有提供用户的概念，也不支持对用户的保护（即一个用�
 > 1. Write a program that uses UNIX system calls to “ping-pong” a byte between two processes over a pair of pipes, one for each direction. Measure the program’s performance, in exchanges per second.
 
 1. 编写一个程序，使用 UNIX 系统调用通过一对管道（每个方向一个）在两个进程之间 “来回（ping-pong）” 传输一个字节。测量该程序的性能，以每秒交换次数为单位。
-
