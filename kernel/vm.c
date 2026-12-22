@@ -5,6 +5,8 @@
 #include "riscv.h"
 #include "defs.h"
 #include "fs.h"
+#include "spinlock.h"
+#include "proc.h"
 
 /*
  * the kernel's page table.
@@ -21,30 +23,50 @@ extern char trampoline[]; // trampoline.S
 void
 kvminit()
 {
-  kernel_pagetable = (pagetable_t) kalloc();
-  memset(kernel_pagetable, 0, PGSIZE);
+  kernel_pagetable = kvmmake();
+}
 
+pagetable_t kvmmake()
+{
+  pagetable_t pt = (pagetable_t) kalloc();
+  if(pt == 0)
+    return 0;
+
+  memset(pt, 0, PGSIZE);
   // uart registers
-  kvmmap(UART0, UART0, PGSIZE, PTE_R | PTE_W);
+  if(mappages(pt, UART0, PGSIZE, UART0, PTE_R | PTE_W) < 0)
+    goto bad;
 
   // virtio mmio disk interface
-  kvmmap(VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
+  if(mappages(pt, VIRTIO0, PGSIZE, VIRTIO0, PTE_R | PTE_W) < 0)
+    goto bad;
 
   // CLINT
-  kvmmap(CLINT, CLINT, 0x10000, PTE_R | PTE_W);
+  if(mappages(pt, CLINT, 0x10000, CLINT, PTE_R | PTE_W) < 0)
+    goto bad;
 
   // PLIC
-  kvmmap(PLIC, PLIC, 0x400000, PTE_R | PTE_W);
+  if(mappages(pt, PLIC, 0x400000, PLIC, PTE_R | PTE_W) < 0)
+    goto bad;
 
   // map kernel text executable and read-only.
-  kvmmap(KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
+  if(mappages(pt, KERNBASE, (uint64)etext-KERNBASE, KERNBASE, PTE_R | PTE_X) < 0)
+    goto bad;
 
   // map kernel data and the physical RAM we'll make use of.
-  kvmmap((uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+  if(mappages(pt, (uint64)etext, PHYSTOP-(uint64)etext, (uint64)etext, PTE_R | PTE_W) < 0)
+    goto bad;
 
   // map the trampoline for trap entry/exit to
   // the highest virtual address in the kernel.
-  kvmmap(TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);
+  if(mappages(pt, TRAMPOLINE, PGSIZE, (uint64)trampoline, PTE_R | PTE_X) < 0)
+    goto bad;
+
+  return pt;
+
+ bad:
+  freewalk_kernel(pt);
+  return 0;
 }
 
 // Switch h/w page table register to the kernel's page table,
@@ -121,6 +143,13 @@ kvmmap(uint64 va, uint64 pa, uint64 sz, int perm)
     panic("kvmmap");
 }
 
+void
+kvmmap_pt(pagetable_t pt,uint64 va, uint64 pa, uint64 sz, int perm)
+{
+  if(mappages(pt, va, sz, pa, perm) != 0)
+    panic("kvmmap_pt");
+}
+
 // translate a kernel virtual address to
 // a physical address. only needed for
 // addresses on the stack.
@@ -131,8 +160,8 @@ kvmpa(uint64 va)
   uint64 off = va % PGSIZE;
   pte_t *pte;
   uint64 pa;
-  
-  pte = walk(kernel_pagetable, va, 0);
+  struct proc* p = myproc();
+  pte = walk(p->kernel_pagetable, va, 0);
   if(pte == 0)
     panic("kvmpa");
   if((*pte & PTE_V) == 0)
@@ -289,6 +318,21 @@ freewalk(pagetable_t pagetable)
   kfree((void*)pagetable);
 }
 
+void
+freewalk_kernel(pagetable_t pagetable)
+{
+  for(int i = 0; i < 512; i++){
+    pte_t pte = pagetable[i];
+    if((pte & PTE_V) && (pte & (PTE_R|PTE_W|PTE_X)) == 0){
+      // 非叶子：递归释放下一级页表页
+      freewalk_kernel((pagetable_t)PTE2PA(pte));
+      pagetable[i] = 0;
+    }
+    // 叶子直接跳过：不释放它的物理页
+  }
+  kfree((void*)pagetable);   // 释放当前这一页页表页
+}
+
 // Free user memory pages,
 // then free page-table pages.
 void
@@ -439,4 +483,24 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   } else {
     return -1;
   }
+}
+
+void vmprint(pagetable_t pagetable, int depth)
+{
+  pagetable_t pagetable0;
+  if(depth == 1)
+    printf("page table %p\n", pagetable);
+  for(int i = 0; i < 512; i++){
+    pte_t pte = pagetable[i];
+    if((pte & PTE_V) == 1){
+      pagetable0 = (pagetable_t)PTE2PA(pte);
+      for(int j = 0; j < depth; j++) printf("%s", "..");
+      printf("%d:%s %p %s %p\n", i, "pte", pte, "pa", pagetable0);
+      if((pte & (PTE_R|PTE_W|PTE_X)) == 0)
+      {
+        vmprint(pagetable0, depth+1);
+      }
+    }
+  }
+  return;
 }

@@ -5,10 +5,11 @@
 在开始编码之前,请阅读 [xv6 书籍](../xv6/book-riscv-rev1.pdf)的第 3 章,以及相关文件:
 
 - `kernel/memlayout.h`,它描述了内存的布局。
-
+  
 - `kernel/vm.c`,它包含了大部分虚拟内存(VM)代码。
-
+  
 - `kernel/kalloc.c`,它包含分配和释放物理内存的代码。
+  
 
 要开始实验,请切换到 pgtbl 分支:
 
@@ -46,14 +47,15 @@ page table 0x0000000087f6e000
 一些提示:
 
 - 你可以把 vmprint() 放在 `kernel/vm.c` 中。
-
+  
 - 使用文件 `kernel/riscv.h` 末尾的宏。
-
+  
 - 函数 freewalk 可能会给你启发。
-
+  
 - 在 `kernel/defs.h` 中定义 vmprint 的原型,以便你能从 exec.c 调用它。
-
+  
 - 在 printf 调用中使用 %p 打印完整的 64 位十六进制 PTE 和地址,如示例所示。
+  
 
 结合课本中的图 3-4(Fig 3-4)解释 vmprint 的输出。第 0 页包含什么?第 2 页里有什么?在用户模式下运行时,进程能读/写第 1 页映射的内存吗?
 
@@ -68,24 +70,27 @@ Xv6 有一个单一的内核页表,无论何时在内核中执行都使用它。
 一些提示:
 
 - 为 struct proc 添加一个字段,用于存放进程的内核页表。
-
-- 为新进程生成内核页表的一个合理方法是实现 kvminit 的修改版本,让它新建一个页表而不是修改 kernel_pagetable。你会想从 allocproc 调用这个函数。
-
-- 确保每个进程的内核页表都有该进程内核栈的映射。在未修改的 xv6 中,所有内核栈都是在 procinit 中建立的。你需要把这项功能的一部分或全部移到 allocproc 中。
-
-- 修改 scheduler(),把进程的内核页表加载到核心的 satp 寄存器中(参考 kvminithart 获取灵感)。别忘了在调用 w_satp() 之后调用 sfence_vma()。
-
+  
+- 为新进程生成内核页表的一个合理方法是实现 kvminit(vm.c) 的修改版本,让它新建一个页表而不是修改 kernel_pagetable。你会想从 allocproc(proc.c) 调用这个函数。
+  
+- 确保每个进程的内核页表都有该进程内核栈的映射。在未修改的 xv6 中,所有内核栈都是在 procinit(proc.c) 中建立的。你需要把这项功能的一部分或全部移到 allocproc(proc.c) 中。
+  
+- 修改 scheduler()(proc.c),把进程的内核页表加载到核心的 satp 寄存器中(参考 kvminithart(vm.c) 获取灵感)。别忘了在调用 w_satp() 之后调用 sfence_vma()。
+  
 - 当没有进程在运行时,scheduler() 应使用 kernel_pagetable。
-
-- 在 freeproc 中释放进程的内核页表。
-
+  
+- 在 freeproc(proc.c) 中释放进程的内核页表。
+  
 - 你需要一种释放页表但不释放叶子物理内存页的方法。
-
+  
+- 修改 kvmpa()。
+  
 - 调试页表时 vmprint 可能会派上用场。
-
+  
 - 修改 xv6 的函数或添加新函数都是可以的;你可能至少需要在 `kernel/vm.c` 和 `kernel/proc.c` 中这样做。(但是,不要修改 `kernel/vmcopyin.c`、`kernel/stats.c`、`user/usertests.c` 和 `user/stats.c`。)
-
+  
 - 缺少页表映射很可能导致内核遇到页错误(page fault)。它会打印一个包含 `sepc=0x00000000XXXXXXXX` 的错误。你可以通过在 `kernel/kernel.asm` 中搜索 XXXXXXXX 来找出错误发生的位置。
+  
 
 ## 简化 copyin/copyinstr
 
@@ -98,14 +103,15 @@ Xv6 有一个单一的内核页表,无论何时在内核中执行都使用它。
 一些提示:
 
 - 先把 copyin() 替换为对 copyin_new 的调用并使其工作,然后再处理 copyinstr。
-
+  
 - 在内核改变进程用户映射的每个位置,用同样的方式改变进程的内核页表。这些位置包括 fork()、exec() 和 sbrk()。
-
+  
 - 别忘了在 userinit 中把第一个进程的用户页表包含到其内核页表中。
-
+  
 - 在进程的内核页表中,用户地址的 PTE 需要什么权限?(置位 PTE_U 的页在内核模式下无法访问。)
-
+  
 - 别忘了上面提到的 PLIC 限制。
+  
 
 Linux 使用了与你所实现的类似的技术。直到几年前,许多内核在用户空间和内核空间都使用同一个每进程页表,同时包含用户和内核地址的映射,以避免在用户空间和内核空间之间切换时切换页表。然而,这种设置允许诸如 Meltdown 和 Spectre 之类的侧信道(side-channel)攻击。
 
@@ -156,15 +162,16 @@ Untracked files will not be handed in.  Continue? [y/N]
 如果 `make handin` 不能正常工作,请尝试用 curl 或 Git 命令修复问题。或者你可以运行 `make tarball`,这会为你生成一个 tar 文件,然后你可以通过我们的[网页界面](https://6828.scripts.mit.edu/2020/handin.py/)上传。
 
 - 请运行 `make grade` 以确保你的代码通过所有测试。
-
+  
 - 在运行 `make handin` 之前提交任何修改过的源代码。
-
+  
 - 你可以在 [https://6828.scripts.mit.edu/2020/handin.py/](https://6828.scripts.mit.edu/2020/handin.py/) 查看提交状态并下载已提交的代码。
+  
 
 ## 可选挑战练习
 
 - 使用超级页(super-page)减少页表中的 PTE 数量。
-
+  
 - 扩展你的解决方案以支持尽可能大的用户程序;也就是说,消除用户程序必须小于 PLIC 的限制。
-
+  
 - 取消用户进程第一页的映射,使解引用空指针会导致错误。你必须把用户文本段(text segment)从 0 开始改为例如 4096 开始。

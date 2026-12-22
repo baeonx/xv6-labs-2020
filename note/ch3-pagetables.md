@@ -1,194 +1,401 @@
-# 第 3 章:页表(Page Tables)读书笔记
+# 第 3 章：页表（Page Tables）读书笔记
 
 > 对照 `books/ch3-pagetables.md`。本章记录我真正卡住的点。
 
----
+## 目录
 
-## 3.2 内核地址空间:为什么内核栈不直接用"直接映射"?保护页为什么难做?
+### 第一部分：第 3 章内容讲解
 
-**出处**:`books/ch3-pagetables.md` 第 87–89 行(英文原文 + 译文):
+- [3.2 内核地址空间整体布局：PHYSTOP 到 MAXVA 怎么映射？直接映射在哪里？](#sec-layout)
+- [内核页表和用户页表的作用与区别](#sec-page-tables)
+- [直接映射与间接映射的关系](#sec-mapping-types)
 
-原文:
+### 第二部分：我的疑问与解答
 
-> While the kernel uses its stacks via the high-memory mappings, they are also accessible to the kernel through a direct-mapped address. An alternate design might have just the direct mapping, and use the stacks at the direct-mapped address. In that arrangement, however, providing guard pages would involve unmapping virtual addresses that would otherwise refer to physical memory, which would then be hard to use.
-
-译文:
-
-> 虽然 xv6 内核在使用内核栈时采用了将其映射为较高虚拟地址的方式,但通过直接映射的方式也是可以的。譬如我们可以将所有的内核映射统一为直接映射方式,这样我们就可以通过直接映射的虚拟地址访问栈。然而,如果这么做的话,为了提供保护页将涉及取消映射虚拟地址的操作,这将增加实现的复杂度。
-
-译者注:这里原文的意思是说,直接映射方式下保护页所占用的虚拟地址空间也默认直接映射了物理页,为了不浪费这些物理内存,我们可能需要先取消这些保护页直接映射的物理内存,再将它们重新映射到其他虚拟地址去访问。
-
-### 我的疑问
-
-"直接映射(va==pa)不是最简单吗?为什么内核栈要费劲映射到高地址?这段话说的'取消映射那些本来会指向物理内存的虚拟地址,而这些物理内存随后将难以使用'到底难在哪?"
-
-### 核心矛盾
-
-**直接映射的价值 = "整块物理 RAM 全被映射、处处可访问";保护页的本质 = "要求某段虚拟地址不被映射"。两者天然冲突。**
-
-- 直接映射:`kvmmap(etext, etext, PHYSTOP-etext, R|W)`,把 `[KERNBASE, PHYSTOP)` 整段都映射成 `va==pa`。
-- 保护页:需要一个 **PTE_V=0(未映射)** 的虚拟页,栈溢出写到这里就 page fault → panic。
-
-所以直接映射下想造保护页,只能**把某段已经被映射的虚拟地址取消映射**。
-
-### 现在 xv6 的做法(高地址映射)为什么干净
-
-```
-高虚拟地址区:
-  TRAMPOLINE
-  TRAPFRAME
-  KSTACK(0)   ← 进程0 内核栈(映射到某个物理页)
-  ┌─────────┐  保护页:虚拟地址【故意不映射】(PTE_V=0)
-  KSTACK(1)   ← 进程1 内核栈
-  ...
-```
-- 每个内核栈占一块**专属的高虚拟地址**;
-- 紧挨着它下面留一个**虚拟地址空槽**,压根不建立映射 → 栈溢出写到这里就触发 page fault → panic;
-- **不浪费任何物理内存**(那个虚拟地址本来就没对应物理页);
-- 因为它是一块专属虚拟地址、与直接映射区完全无关,所以不干扰全局。
-
-> 说白了:保护页只是"**占了个虚拟地址的位置,却没给任何物理内存**"——栈溢出写到这里会触发异常(而不是悄悄写坏别的内存),同时又不浪费 RAM。这就是高地址映射方案"干净"的地方。
-
-### 直接映射下"取消映射"难在哪(三条)
-
-```
-物理/虚拟地址(直接映射,全段映射):
-  pa=0x8001_0000  ← 物理页 A(某进程内核栈,va 就是 0x8001_0000)
-  pa=0x8000_F000  ← 物理页 B(保护页本该在这)
-  pa=0x8000_E000  ← 物理页 C(可能是别人的数据/页表/另一个栈…)
-```
-
-> 结构说明:与 ① 相关的追问,以及属于 ② 的「为什么不能用随便一个空闲页当保护页」,都统一放在本节最后。
-
-**① 那段虚拟地址 = 一段真实的物理 RAM**
-取消映射后,这个 va 不再指向 pa。可这页物理内存是好的 RAM,现在通过内核正常的直接映射路径访问不到了。你要么永久把它当"禁区"浪费掉,要么得再想办法把它映射到另一个虚拟地址才能用——凭空多出一套映射管理,复杂度上升。(这就是译者注说的:先取消直接映射,再把这块物理内存重映射到别处去用。)
-
-**② 栈的"物理邻居"未必是空闲的**
-直接映射下,内核栈物理页来自 `kalloc()`,放哪由分配器决定,它下面那页可能是别人的数据/页表/另一个栈。你想把 `pa-PGSIZE` 设成保护页,就得把别人的页从直接映射里取消——直接把人家的内存搞没了。
-要避免这点,就得专门保证"栈页 + 守卫页"两块物理内存相邻、且守卫页永久预留;这又得改分配器、浪费一页物理内存。
-
-**③ 取消映射影响全局**
-直接映射是"整段统一映射"的,一旦打了洞,`walkaddr`/各处假设"va==pa 随便用"的代码都可能踩坑;而高地址方案里保护页是一块与直接映射区无关的专属虚拟地址,不进任何物理映射,完全不干扰全局。
-
-如果非要在直接映射下做,就必须:专门保证"栈页 + 守卫页"两块物理内存**相邻**、把守卫页**永久预留**、再从直接映射里取消它——要改分配器、浪费一页物理内存、还要处理重映射。复杂度陡增。
-
-### 对比总结
-
-| | 高地址映射(现方案) | 直接映射 |
-|---|---|---|
-| 保护页怎么来 | 留一块专属虚拟地址**不映射** | 从"全映射"里**取消映射**一段 |
-| 浪费物理内存 | 无 | 取消映射那页 RAM 用不了(或要重映射) |
-| 与别人冲突 | 无(专属 VA) | 邻居物理页可能是别人的 |
-| 复杂度 | 低 | 高(改分配器、维护洞、重映射) |
-
-### 一句话记住
-
-> **直接映射"把全部 RAM 都映射上"正是它的价值;保护页"要一段不被映射的地址"正是它的需求,二者冲突。** 直接映射下造保护页就得从映射里挖掉真实物理内存,这块 RAM 便不好用(浪费或重映射),还可能挖到别人的页。所以 xv6 把内核栈放到**专属高虚拟地址**,保护页只是"没映射的虚拟空槽"——省内存、无冲突。
+- [3.2 内核栈保护页：问题、方案与取舍](#sec-3-2)
+- [3.3 创建一个地址空间：`satp` 与 TLB](#sec-3-3)
+- [3.4–3.5 物理内存分配与分配器](#sec-3-4)
+- [3.6 进程地址空间：`p->sz` 记录什么](#sec-3-6)
+- [其它待补充的点](#sec-other)
 
 ---
 
-### 追问 1：把保护页对应的物理页放回 freelist 回收掉,不就行了?
+# 第一部分：第 3 章内容讲解
 
-你的直觉很自然,但这里有个关键区分:**"物理页是空闲的" ≠ "它能被用"**。在直接映射里,`kalloc()` 返回的物理地址是**直接当虚拟地址**用的(`va==pa`),而你为了做保护页**恰好把这个 va 挖掉了**,所以这个物理页就算在 freelist 里,一旦被分配出去就会被"用了就缺页"。
+<a id="sec-layout"></a>
+## 3.2 内核地址空间整体布局：PHYSTOP 到 MAXVA 怎么映射？直接映射在哪里？
 
-**用具体地址走一遍**
+![xv6 内核虚拟地址空间布局](figures/ch3-kernel-address-space.svg)
 
-设某进程内核栈物理页 `P = 0x8001_0000`。直接映射下它就在 `va = 0x8001_0000` 被访问。
+**核心结论**：`PHYSTOP` 到 `MAXVA` 中间绝大部分没有映射；内核地址空间主要有两块映射：
 
-保护页必须在栈**下面一页**,即 `va = 0x8000_F000`(直接映射下,页虚拟相邻 = 物理相邻)。要把这里变成保护页,就得**取消 va 0x8000_F000 的映射**。
-
-现在假设物理页 `0x8000_F000` 是空闲的,你把它放回 freelist。之后有人 `kalloc()` 拿到它:
+- **直接映射区** `[KERNBASE, PHYSTOP)`：`va == pa`
+- **高地址特殊映射区**（`MAXVA` 附近）：`TRAMPOLINE`、`TRAPFRAME`、`KSTACK(p)`
 
 ```c
-char *p = kalloc();        // 返回 0x8000F000(物理地址,直接当虚拟地址用)
-memset(p, 0, 4096);        // 写 va 0x8000F000 ... 但这个 va 已被你取消映射!
-                           // → page fault,内核崩溃
+#define KERNBASE   0x80000000L                  // 2GB
+#define PHYSTOP    (KERNBASE + 128*1024*1024)   // 0x88000000
+#define MAXVA      (1L << 38)                   // 0x4000000000，256GB
+#define TRAMPOLINE (MAXVA - PGSIZE)             // 0x3FFFFFF000
+#define TRAPFRAME  (TRAMPOLINE - PGSIZE)        // 0x3FFFFFE000
+#define KSTACK(p)  (TRAMPOLINE - ((p)+1)* 2*PGSIZE)
 ```
 
-**问题不在"它在不在 freelist",而在"它的物理地址那个 va 已经不可访问了"。** freelist 里存的是物理页号,隐含契约是"拿到后 `va = pa` 直接用";你破坏了这条契约,这页就"出得来、用不了"。
+> 注：`books/ch3-pagetables.md` 的正文和图 3.3 写的是 `0x86400000`（旧值，100MB）；本仓库 `kernel/memlayout.h` 和 `Makefile` 的 `-m 128M` 实际使用 `0x88000000`。以代码为准。
 
-**想真正用它,只有两条路(都很麻烦)**
+### PHYSTOP 到 MAXVA 之间怎么映射？
 
-- **路 A:永久空着(浪费)** —— 把 `0x8000_F000` 永久留作"禁区"。保护页才成立,但这页 RAM 白扔了。
-- **路 B:映射到另一个虚拟地址再用(额外映射管理)** —— 物理页 `0x8000_F000` 不放在 va `0x8000_F000`,而是映射到别的 va(比如 `0x9010_0000`),再把 `0x9010_0000` 交出去用。但这意味着:
-  - `kalloc()` 不能再"返回的地址就是 va"(这条页要特殊处理),**破坏直接映射的契约**;
-  - 你得记录"哪些页被搬家了",分配时建映射、释放时拆映射、还要刷 TLB……
-  - 这就是"**凭空多出一套映射管理**"——而这套东西正是直接映射当初想省掉的。
+- 从 `PHYSTOP`（`0x88000000`）直到高地址栈区之前：**完全不映射**，访问触发 page fault
+- `MAXVA` 附近只有几页映射：
+  - `TRAMPOLINE` → trampoline 物理页，`PTE_R | PTE_X`
+  - `TRAPFRAME` → 只出现在用户页表，指向 `p->trapframe`，`PTE_R | PTE_W`
+  - `KSTACK(p)` → `kalloc()` 分配的物理栈页，`PTE_R | PTE_W`
+  - `KSTACK(p) - PGSIZE` → 不建立 PTE，作为 guard 保护页
 
-**还有更根本的矛盾:"保护"和"能用"不能同时成立**
+### 直接映射在哪里？
 
-保护页能起作用的前提,就是**那个 va 指向的东西永远不可写**。一旦你把这块物理页"用起来"(不管是原地重映射还是搬到别处),那块 va 就又对应上真实内存了 → 栈溢出写进去不再触发异常 → **保护页失效**。
+在 `kernel/vm.c` 的 `kvminit()` 里：
 
-所以直接映射下这个物理页**必须永久当洞**,这与"把它放进 freelist 用掉"是直接冲突的:
-- 用它 → 保护没了;
-- 保保护 → 这页永久浪费。
+```c
+// 内核代码：va = pa，R|X
+kvmmap(KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
+// 内核数据 + 空闲 RAM：va = pa，R|W
+kvmmap((uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+```
 
-> **一句话**:放进 freelist 只是"物理上找回了一页",但直接映射要求"`va = pa` 随处可访问",你偏偏把这个 va 挖了洞,所以这页分配得出来、却访问不了;要能用就得给它另外建一套"搬到别的虚拟地址"的映射(外加改分配器、刷 TLB、维护重映射)——这就是"凭空多出一套映射管理"。而真把它用起来,保护页也就失效了。所以高地址方案里那种"占个虚拟空位、不占物理页"的保护页,才显得干净。
+- 两条调用的 `va` 和 `pa` 相同，所以 `[KERNBASE, PHYSTOP)` 全部 `va == pa`，内核可以直接 `(char*)pa` 访问物理内存
+- `UART0`、`VIRTIO0`、`CLINT`、`PLIC` 也恒等映射（`va == pa`），但位于 `KERNBASE` 以下，不属于内核 RAM 直接映射区
+- `TRAMPOLINE` 和 `KSTACK` 是**间接映射**（`va != pa`），与直接映射区互不干扰
+
+### guard 保护页占不占物理内存？
+
+不占。高地址方案里 `guard` 只是没有 PTE 的虚拟地址空位，从未向 `kalloc()` 申请物理页，浪费的只有 4KB 虚拟地址空间。用户栈的 guard 则是另一种实现：用 `uvmclear()` 清掉 `PTE_U`，`PTE_V` 仍为 1，用户态访问才触发 page fault。
+
 
 ---
 
-### 追问 2：为什么不能用"随便一个空闲页"当保护页?
+<a id="sec-page-tables"></a>
+## 内核页表和用户页表的作用与区别
 
-直接映射里虚拟相邻 = 物理相邻。保护页必须紧挨在栈下面,也就是**栈物理页下面那一页**这个特定物理页。你不能随便挑一个空闲物理页当保护页——那样虚拟地址对不上,栈溢出根本不会写到它上面。于是还得改分配器去专门保证"栈页 + 它下面那页"成对分配、下面那页永久预留。
+内核页表和用户页表都是 **RISC-V Sv39 三级页表**，格式完全一样（每级 512 个 PTE，根页表物理地址写入 `satp`）。区别不在于页表本身的格式，而在于**它映射了什么、给谁用、什么时候装进 `satp`**。
+
+### 1. 用户页表 `p->pagetable`
+
+**作用**：描述进程自己的用户地址空间，让每个进程都以为自己从 `0` 开始独占一块连续内存。
+
+**映射内容**：
+
+- 用户程序的 text / data / heap / stack：`exec()`、`uvmalloc()` 建立，权限一般带 `PTE_U | PTE_R | PTE_W | PTE_X`
+- 用户栈的保护页：`uvmclear()` 清掉 `PTE_U`，`PTE_V` 仍为 1
+- 高地址 `TRAMPOLINE`：所有进程共用同一物理页，`PTE_R | PTE_X`（没有 `PTE_U`，陷入内核后由 S 模式执行）
+- 高地址 `TRAPFRAME`：映射该进程的 trapframe，`PTE_R | PTE_W`
+
+**什么时候用**：
+
+- 进程在用户态运行时，`satp` 指向 `p->pagetable`
+- 从内核态返回用户态时，`userret` 把 `satp` 切成 `p->pagetable`
+- 内核处理系统调用时，用 `walkaddr(p->pagetable, va)` 手动把用户 VA 转成物理地址（`copyin`/`copyout`）
+
+**谁创建 / 释放**：
+
+- `proc_pagetable(p)`：创建空页表 + 映射 `TRAMPOLINE`、`TRAPFRAME`
+- `exec()`：为新程序建新用户页表，映射 ELF 段和栈
+- `fork()` → `uvmcopy()`：复制父进程用户页到子进程页表
+- `sbrk()` → `uvmalloc()`：扩展用户内存映射
+- 释放：`proc_freepagetable()`、`uvmfree()`、`uvmunmap()`
+
+### 2. 内核页表
+
+**作用**：描述内核自己的地址空间，让内核能直接访问物理内存、设备寄存器和内核代码/数据。
+
+**全局 `kernel_pagetable` 的映射内容**：
+
+- `[KERNBASE, PHYSTOP)` 直接映射：`va == pa`
+  - `KERNBASE..etext`：内核代码，`PTE_R | PTE_X`
+  - `etext..PHYSTOP`：内核数据 + 空闲物理内存，`PTE_R | PTE_W`
+- 设备寄存器：`UART0`、`VIRTIO0`、`CLINT`、`PLIC`（恒等映射）
+- `TRAMPOLINE`
+- 原版里还有 `procinit()` 为每个进程映射的 `KSTACK(p)` 内核栈
+
+**每进程内核页表（Lab 3）**：
+
+- 每个进程有自己的 `p->kernel_pagetable`
+- 内容与全局内核页表基本相同：设备、内核代码/数据、`TRAMPOLINE`
+- 额外映射该进程自己的 `KSTACK(p)`
+- 调度器切换到进程时，把 `satp` 指向 `p->kernel_pagetable`；无进程运行时用全局 `kernel_pagetable`
+- Lab 3 后半部分还会把用户地址映射也加到每进程内核页表里，让 `copyin_new` 可以直接解引用用户指针
+
+**谁创建 / 释放**：
+
+- `kvminit()` 创建全局内核页表
+- Lab 3 用 `kvmmake()` / 修改版 `kvminit` 为每个进程创建 `p->kernel_pagetable`，在 `allocproc()` 中调用
+- `freeproc()` 释放进程内核页表（只释放页表页，不释放叶子物理页）
+
+### 3. 核心区别对比
+
+| 对比项 | 用户页表 `p->pagetable` | 内核页表 `kernel_pagetable` / `p->kernel_pagetable` |
+|---|---|---|
+| 描述谁的地址空间 | 每个进程的私有用户空间 | 内核地址空间 |
+| 每个进程一张？ | 是 | 原版全局一张；Lab 3 每进程一张 |
+| 主要映射 | 用户代码/数据/堆/栈、`TRAMPOLINE`、`TRAPFRAME` | 内核代码/数据、全部 RAM 直接映射、设备、`TRAMPOLINE`、`KSTACK(p)` |
+| 是否带 `PTE_U` | 用户页带 `PTE_U` | 内核映射都不带 `PTE_U` |
+| 虚拟地址范围 | 低地址 `0..p->sz` + 高地址 `TRAMPOLINE`/`TRAPFRAME` | `KERNBASE..PHYSTOP` 直接映射、设备低地址、高地址 `TRAMPOLINE`/`KSTACK` |
+| 什么时候装进 `satp` | 返回用户态时（`userret`） | 陷入内核后（`uservec`）或调度器切换时 |
+| 谁遍历它 | 硬件在 U 模式翻译；内核 `walkaddr` 等查用户指针 | 硬件在 S 模式翻译；`kvmpa` 等查内核栈地址 |
+| 物理页视角 | 页表页本身也是 `kalloc` 分配的物理页 | 同样也是 `kalloc` 分配的物理页 |
+
+### 4. 一个形象的理解
+
+```text
+用户态运行：  satp = p->pagetable
+              VA 0x0 ...        -> 用户 text/data/heap/stack
+              VA TRAPFRAME      -> p->trapframe
+              VA TRAMPOLINE     -> trampoline 物理页
+              （看不到内核代码和数据，也看不到别的进程）
+
+陷入内核：    satp = kernel_pagetable（或 p->kernel_pagetable）
+              VA 0x80000000..   -> 内核代码/数据/全部 RAM（va == pa）
+              VA 设备地址        -> UART/VIRTIO/PLIC/CLINT
+              VA TRAMPOLINE     -> 同一 trampoline 物理页
+              VA KSTACK(p)      -> 当前进程内核栈
+              （不包含用户页面的用户虚拟地址映射）
+```
+
+关键点：**两张表的页表格式、`walk`/`mappages` 机制完全相同，区别只是映射内容和使用时机。** 用户页表负责“隔离进程、给用户一个私有地址空间”；内核页表负责“让内核能直接掌控全部物理内存和硬件，并在 S 模式执行代码”。两者通过 `TRAMPOLINE` 共享同一物理页完成用户态/内核态切换时 PC 不断裂。
+
 
 ---
 
-### 追问 3：为什么"栈的物理邻居"是个麻烦
+<a id="sec-mapping-types"></a>
+## 直接映射与间接映射的关系
 
-**前提:直接映射下,保护页的位置是被"算死"的**
+### 1. 两者的共同点
 
-直接映射 `va == pa`,所以"虚拟地址相邻"和"物理地址相邻"是同一件事。
+不管直接还是间接，**都是通过页表做虚拟地址 `va` 到物理地址 `pa` 的翻译**：
 
+```text
+va ──PTE 查表──> pa
 ```
-物理页(同时也是虚拟页,va==pa):
-  0x8001_0000  ← 栈页 P(kalloc 分给某进程当内核栈)
-  0x8000_F000  ← 保护页必须在这一页(栈溢出向下,P - PGSIZE)
-  0x8000_E000  ← ?
+
+硬件机制完全一样，都是 Sv39 三级页表、PTE 里存物理页号 + 权限位。
+
+区别只在于：
+
+```text
+直接映射：va == pa
+间接映射：va != pa（虚拟地址独立选，指向任意物理页）
 ```
-内核栈从 `P+PGSIZE`(栈顶)向下增长,溢出往**低地址**写,也就是 `P` 之下的 `P - PGSIZE`。所以保护页**只能**是 `P - PGSIZE` 这一页——不是"随便找个空闲页",位置从一开始就定死了。
 
-**问题:这一页(P - PGSIZE)未必空闲,更未必属于你**
+所以“直接映射”不是“没有页表”，也不是硬件特殊模式，它只是**页表翻译结果恰好等于原虚拟地址**的一种映射方式。
 
-栈页 `P` 是 `kalloc()` 从空闲链表里随便抓的一页,它下面那页 `P - PGSIZE` 是什么**完全不由你决定**。可能是:另一个进程的内核栈、某个进程的**页表页**、内核数据 / 管道缓冲区 / 别人 `kalloc()` 走的页,也可能恰好空闲。
+### 2. 直接映射
 
-**致命点:取消映射 = 把别人正在用的内存挖掉**
+直接映射就是把一块连续的物理地址区域按同样的虚拟地址铺开：
 
-设 `P - PGSIZE = 0x8000_F000`,而此刻它是**进程 B 的页表页**。保护页要求这一页"不可访问",而直接映射下 `va = 0x8000_F000` 本来就映射着它。要把它变成"洞"就得取消这个 va 的映射:
+```text
+某块物理 RAM:
+pa 0x80000000
+pa 0x80001000
+pa 0x80002000
+...
+pa 0x87fff000
 
+直接映射后的虚拟地址:
+va 0x80000000 -> pa 0x80000000
+va 0x80001000 -> pa 0x80001000
+va 0x80002000 -> pa 0x80002000
+...
+va 0x87fff000 -> pa 0x87fff000
 ```
-取消 va 0x8000_F000 的映射后……
-  → 进程 B 的页表页 0x8000_F000 突然"访问不到了"
-  → 进程 B 下一次走页表就 page fault / 崩溃
+
+在 xv6 里就是：
+
+```c
+kvmmap(KERNBASE, KERNBASE, PHYSTOP - KERNBASE, PTE_R | PTE_W);
 ```
-你只是想给 A 的栈加个保护页,结果**把 B 的内存搞没了**——这页不是你的,你没资格抹掉它。就算它碰巧空闲,也不保险:进了 freelist 下一轮可能就分给别人,而且它还被直接映射着,随时会被写。
 
-**想真做成,只能"专门安排"**
+或者两条分开的代码/数据映射，本质都是 `va` 和 `pa` 传同一个值。
 
-要让 `P - PGSIZE` 当保护页,必须同时满足:① 它空闲;② 它就在 `P` 正下方(物理相邻,位置不能选);③ 它永久留着、不再被分配。也就是需要一个"**栈页 + 紧邻其下的守卫页**"的**物理连续对** `[P-PGSIZE, P]`。这带来三件麻烦事:
+**直接映射的好处**：
 
-- **改分配器**:`kalloc()` 原来一次给一页、随便哪页都行;现在得能**找到两块物理相邻的空闲页**,一页当栈、下面一页当守卫。但 freelist 是 LIFO,相邻两页不一定挨在一起,要专门找/维护。
-- **永久预留守卫页**:那页一旦又被分出去、又被重映射,保护就失效;所以它必须**永远不进 freelist**(相当于物理内存白白占着、不能用)。
-- **还要在直接映射里把它挖成洞**:取消 `va = P-PGSIZE` 的映射,并保证永远不恢复。
+- 内核拿到任何物理地址 `pa`，直接写 `(char*)pa` 就能访问
+- `kalloc()` 返回的物理页不用再建映射，也不用记录它对应的虚拟地址
+- 代码简单，`va == pa` 到处成立
 
-**对比:高地址方案为什么没这个问题**
+**直接映射的代价**：
 
-xv6 现在把内核栈放到**专属高虚拟地址** `KSTACK(i)`:
+- 映射是按整块区域铺开的，这段虚拟地址必须全部有映射，不能随便留洞
+- 想留一个保护页，就得把某个已经映射的 `va` 取消，而那个 `va` 背后对应真实物理 RAM，会引出“物理页浪费或重映射”的问题
 
+### 3. 间接映射
+
+间接映射就是虚拟地址和物理地址**没有固定相等关系**，虚拟地址可以放到任何位置，指向任何物理页：
+
+```text
+va 0x3FFFFFD000 (KSTACK(0)) -> pa 0x87f... （kalloc 随机给的物理页）
+va 0x3FFFFFF000 (TRAMPOLINE) -> pa 0x80007000
+va 0x00000000 (用户代码)     -> pa 0x87f...
+va 0x00001000 (用户数据)     -> pa 0x87e...
 ```
-高虚拟地址区(独立于直接映射区):
-  KSTACK(0)     ← 栈,映射到某个物理页(哪页都行,不需要连续)
-  [空槽]         ← 保护页 = 只是"这个虚拟地址不建映射",压根不牵扯物理页
-  KSTACK(1)
-```
-- 保护页是个**专属虚拟地址空位**,跟"它下面物理上是谁的页"**毫无关系**——因为它根本不映射到任何物理页。
-- 栈物理页 `kalloc()` 给哪页都无所谓:**不需要找相邻页、不需要预留物理页、不用改分配器**。
-- 保护依旧有效:栈溢出打到那个未映射的虚拟地址 → page fault → panic。
 
-> **小结**:直接映射下,保护页位置**被迫**是"栈物理页的下一物理页";这页可能是别人的页表/栈/数据,**你没法随便取消它的映射**(会毁掉别人),它空闲时你也得**永久预留**。要满足"空闲 + 物理相邻 + 永久预留",就得**改分配器、找连续页、浪费一页物理内存**。而高地址方案把保护页做成"专属虚拟空位",完全不碰物理页,所以干净、零成本。
+xv6 里典型例子：
+
+- 用户页表：用户 VA `0x0`、`0x1000` 等映射到任意物理页
+- 内核的 `KSTACK(p)`：高虚拟地址映射到 `kalloc()` 分配的任意物理栈页
+- 内核的 `TRAMPOLINE`：高虚拟地址映射到内核镜像里的 trampoline 物理页
+- `TRAPFRAME`：高虚拟地址映射到 `p->trapframe` 物理页
+
+**间接映射的好处**：
+
+- 虚拟地址空间可以按需要设计，不受物理页位置限制
+- 进程都从 `va=0` 开始，看到的地址连续，物理页可以任意不连续
+- 可以在高地址留一个“没映射的虚拟空位”做保护页，不占物理页
+- 同一个物理页可以映射到多个虚拟地址（共享）
+
+**间接映射的代价**：
+
+- 建表/拆表更麻烦，要管理 PTE、TLB、释放
+- 要专门算好虚拟地址放在哪
+- 修改页表后要 `sfence_vma()`
+
+### 4. 两者的关系：不是互相替代，而是可以共存
+
+同一张页表里可以同时有直接映射和间接映射。
+
+#### 例 1：全局内核页表
+
+```text
+va 0x80000000..0x87FFFFFF -> pa 相同地址       （直接映射：内核 RAM/代码/数据）
+va 0x3FFFFFF000            -> trampoline 物理页 （间接映射：TRAMPOLINE）
+va 0x3FFFFFD000            -> kstack 物理页     （间接映射：KSTACK）
+```
+
+这就是为什么“内核页表直接映射所有物理内存”这句话容易误解：
+
+> 不是“内核页表里所有映射都是直接映射”，而是**内核 RAM 区域是直接映射**；高地址的蹦床页、内核栈仍然是间接映射。
+
+#### 例 2：同一个物理页可以同时有直接和间接两种映射
+
+比如 trampoline 物理页：
+
+```text
+物理页 P = 0x80007000（trampoline 代码所在物理页）
+
+在内核页表里：
+  va 0x80007000   -> pa 0x80007000  （直接映射区，内核代码的一部分）
+  va 0x3FFFFFF000 -> pa 0x80007000  （TRAMPOLINE，间接映射到高地址）
+
+在用户页表里：
+  va 0x3FFFFFF000 -> pa 0x80007000  （TRAMPOLINE，间接映射）
+```
+
+同理，用户进程的某个物理页 P：
+
+```text
+在用户页表里：
+  va 0x1000 -> pa P          （对用户来说间接映射）
+在内核页表里：
+  va P      -> pa P          （内核直接映射区，va == pa）
+```
+
+也就是说：**对内核而言，所有 RAM 的物理页都已经有一份直接映射路径；间接映射只是再给某些物理页挂上额外的虚拟地址。**
+
+#### 例 3：为什么用户页表没有直接映射
+
+用户进程不能访问物理 RAM 的 `va == pa` 地址，所以用户页表只包含间接映射：
+
+```text
+va 0x0    -> pa 0x87f...
+va 0x1000 -> pa 0x87e...
+...
+va TRAMPOLINE/TRAPFRAME -> 高地址特殊物理页
+```
+
+如果用户页表也直接映射 `va=pa`，那所有物理内存都对用户可见，隔离就没了。
+
+### 5. 一句话总结关系
+
+> **直接映射和间接映射都靠页表完成 `va -> pa` 翻译；直接映射只是 `va == pa` 的特例。**
+>
+> - 直接映射：给内核一块“物理地址就是虚拟地址”的快捷通道，方便内核用物理地址当指针
+> - 间接映射：让虚拟地址和物理地址解耦，实现用户进程隔离、高地址栈/蹦床、保护页空洞、共享物理页
+> - 同一张页表可以两者混用；同一个物理页也可以同时拥有直接映射地址和若干间接映射地址
+> - 内核页表 = 内核 RAM/设备直接映射 + TRAMPOLINE/KSTACK 间接映射；用户页表 = 基本只有间接映射
 
 ---
 
-## 3.3 创建一个地址空间:satp 每次都被覆盖,CPU 怎么"记得"所有页表?换表到底发生在哪?
+# 第二部分：我的疑问与解答
+
+<a id="sec-3-2"></a>
+## 3.2 内核栈保护页：问题、方案与取舍
+
+### 1. 问题：高地址部分应该采用直接映射还是间接映射？
+
+高地址区现在是**间接映射**：`KSTACK(p)` 是高虚拟地址，PTE 指向 `kalloc()` 分配的任意物理页（`va != pa`）；栈下面一页不建 PTE，就是保护页。
+
+如果改成**直接映射**（`va == pa`），栈页和保护页的虚拟地址都等于物理地址。要造一个“访问就 page fault”的保护页，只能取消这一页的直接映射，在整段已映射区里挖洞。后果有三个：
+
+- **guard 物理页闲置/难用**：取消映射后这块 RAM 还在，但没有虚拟地址指向它；要么永久浪费，要么重映射到别处。
+- **物理邻居不可控**：guard 只能是栈页下面那页 `P - PGSIZE`，它可能是别人的页表、栈或内核数据；取消映射会破坏别人，必须改分配器专门分配相邻两页并永久预留。
+- **破坏全局 `va == pa` 约定**：直接映射区被打洞后，依赖“物理地址可直接当虚拟地址用”的代码（如 `walkaddr`）可能出错。
+
+### 2. 方案 A：间接映射（xv6 采用）
+
+xv6 不在直接映射区挖洞，而是把内核栈放在最高端独立的虚拟地址区：
+
+```text
+高地址区（独立于直接映射区）:
+  TRAMPOLINE
+  TRAPFRAME
+  KSTACK(0)   ← 映射到 kalloc 分配的某个物理页
+  [空槽]       ← guard：不建立 PTE
+  KSTACK(1)   ← 进程 1 内核栈
+  ...
+```
+
+- `KSTACK(p)` 映射一页到 `kalloc()` 给的物理页，权限 `PTE_R | PTE_W`
+- `KSTACK(p) - PGSIZE` 不建立映射，作为 guard
+- 直接映射区完全不动，仍然维持 `va == pa`
+
+### 3. 方案 B：直接映射 + 永久保留 guard 物理页
+
+仍然使用直接映射，把栈页 `P` 和它下面一页 `P - PGSIZE` 作为一对物理连续页分配：
+
+- `P` 映射给 `KSTACK`，作为栈页
+- `P - PGSIZE` 从直接映射里取消，作为 guard
+- 这一页永久不放进 freelist，不再分配给别人
+
+要配合：修改 `kalloc()`，能分配物理相邻的两页，并永久预留下面那页。
+
+### 4. 方案 C：直接映射 + 把 guard 物理页重映射到别处使用
+
+同样取消 `P - PGSIZE` 的直接映射作为 guard，但不浪费这块物理页：把同一物理页映射到另一个虚拟地址 `B`，之后通过 `B` 使用它。
+
+要配合：修改分配器找到相邻两页；记录这块页被重映射；分配/释放时建立/拆掉 `B` 的映射并刷新 TLB。原 guard 虚拟地址 `P - PGSIZE` 仍然是洞，栈溢出仍会 page fault。
+
+### 5. 优劣对比
+
+| 方案 | 优点 | 缺点 |
+|---|---|---|
+| A 高地址独立虚拟地址（xv6 采用） | 不浪费物理页；不改分配器；不要求物理相邻；不影响直接映射 | 需要维护高地址区映射（xv6 本来已有 TRAMPOLINE/KSTACK 区域） |
+| B 直接映射 + 永久保留 | 概念直观，保持直接映射 | 每个栈浪费 1 页物理内存；要改分配器保证相邻两页并预留 |
+| C 直接映射 + 重映射 | 不浪费物理页；原 guard 仍有效 | 破坏 `kalloc()` “返回地址直接当 VA 用”的契约；要维护重映射、建拆映射、刷 TLB；仍需改分配器；复杂度最高 |
+
+### 6. 几个容易混的点
+
+- 把 guard 物理页放回 freelist 后，直接 `kalloc()` 拿到它并不能用：`kalloc()` 返回的地址会被当成 `va` 直接用，而那个 `va` 正是被挖掉的洞 → 一写就 page fault。想用只能走方案 C 的重映射，或者走方案 A 不给 guard 分配物理页。
+- `guard` 不浪费物理页（方案 A）是因为它从来没有向 `kalloc()` 申请物理页，不是“申请了但空着”。
+- 用户栈的 guard 又是另一种实现：`exec()` 分配两页，对下面一页 `uvmclear()` 清 `PTE_U`，保留 `PTE_V=1`，用户态访问才会 fault；内核栈 guard 则是直接不建立 PTE。
+- 不能“随便挑一个空闲页”当 guard：栈向下增长，guard 必须是 `P - PGSIZE` 这个紧邻的物理页，位置被栈的物理页固定死了。
+
+### 一句话
+
+**直接映射要“全映射”，保护页要“不映射”，两者天然冲突。xv6 的解法是给内核栈一块专属高虚拟地址，guard 只占一个未映射的虚拟空槽，不花物理页、不改分配器、不破坏 `va == pa`；如果坚持直接映射，就只能永久浪费一页、或者承担重映射管理的复杂度。**
+
+---
+
+<a id="sec-3-3"></a>
+## 3.3 创建一个地址空间：`satp` 每次都被覆盖，CPU 怎么“记得”所有页表？换表到底发生在哪？
 
 **出处**:`books/ch3-pagetables.md` 3.3 最后一段(TLB 与 `sfence.vma`,2020 书第 34 页);`kernel/vm.c` 的 `kvminithart()`;`kernel/trampoline.S` 的 `uservec`/`userret`;`kernel/trap.c` 的 `usertrapret()`。
 
@@ -198,7 +405,7 @@ xv6 现在把内核栈放到**专属高虚拟地址** `KSTACK(i)`:
 
 译文:
 
-> 每一颗 RISC-V CPU 都会把页表项缓存到一个*旁路转换缓冲(Translation Look-aside Buffer,TLB)*中。当 xv6 改变页表时,它必须通知 CPU 将相应的 TLB 缓存项失效。如果不这样做,那么之后 TLB 可能在某个时刻使用一条过期的缓存映射,指向一个在此期间已被分配给另一个进程的物理页;结果,一个进程可能会在另一个进程的内存上乱写。RISC-V 有一条 `sfence.vma` 指令,用于刷新当前 CPU 的 TLB。xv6 在重新加载 `satp` 寄存器之后,于 `kvminithart` 中执行 `sfence.vma`;此外,在返回用户空间之前切换用户页表的 trampoline 代码中,也会执行该指令(kernel/trampoline.S:79)。
+> 每一颗 RISC-V CPU 都会把页表项缓存到一个\*旁路转换缓冲(Translation Look-aside Buffer,TLB)\*中。当 xv6 改变页表时,它必须通知 CPU 将相应的 TLB 缓存项失效。如果不这样做,那么之后 TLB 可能在某个时刻使用一条过期的缓存映射,指向一个在此期间已被分配给另一个进程的物理页;结果,一个进程可能会在另一个进程的内存上乱写。RISC-V 有一条 `sfence.vma` 指令,用于刷新当前 CPU 的 TLB。xv6 在重新加载 `satp` 寄存器之后,于 `kvminithart` 中执行 `sfence.vma`;此外,在返回用户空间之前切换用户页表的 trampoline 代码中,也会执行该指令(kernel/trampoline.S:79)。
 
 ### 我的疑问
 
@@ -208,7 +415,7 @@ xv6 现在把内核栈放到**专属高虚拟地址** `KSTACK(i)`:
 
 **`satp` 只是一个"当前页表指针",不存所有页表;页表本体一直在 RAM 里,根页表地址由软件变量记着。**
 
-### `satp` 里只有"当前这一张"
+### `satp` 里只有“当前这一张”
 
 `satp` 是一个 CSR,每个 hart 一份,布局就三块:
 
@@ -244,7 +451,7 @@ xv6 现在把内核栈放到**专属高虚拟地址** `KSTACK(i)`:
 
 所以"CPU 怎么记得"——CPU 根本不用记得,它每次翻译都现场去内存查。记住地址的是软件。
 
-### 软件把"根页表在哪"存在三个地方
+### 软件把“根页表在哪”存在三个地方
 
 **① 内核页表:全局变量 `kernel_pagetable`**
 
@@ -310,7 +517,7 @@ satp             = 0x8000000000087fff
 
 如果内核不是恒等映射,这里必须先 `__pa(kernel_pagetable)` 才能塞进 `satp`。注释解释的正是这个前提。
 
-### 多核:每个 hart 有自己的 `satp`
+### 多核：每个 hart 有自己的 `satp`
 
 `satp` 是每 hart 私有的 CSR,不存在"全局 satp"。`main.c` 里:
 
@@ -334,7 +541,7 @@ if(cpuid() == 0){
 ### 写 `satp` 到底做了什么、没做什么
 
 | 动作 | 是否发生 |
-|------|----------|
+| --- | --- |
 | 替换当前 hart 的 `satp` 寄存器值 | ✅ |
 | 清空/删除旧页表内容 | ❌,页表还在内存里 |
 | 自动清 TLB | ❌,需要软件执行 `sfence.vma` |
@@ -350,7 +557,7 @@ sfence_vma();
 
 "让硬件知道新增的 PTE"的准确含义是:新 PTE 已经写进内存里的页表页;重装 `satp` 保证根页表正确;`sfence.vma` 让 TLB 丢掉旧缓存,下次 walk 重新读内存,自然就看到新 PTE。
 
-### TLB 和 `sfence.vma`:课本这段话到底在说什么
+### TLB 和 `sfence.vma`：课本这段话到底在说什么
 
 课本那段话的真正对象是 **TLB**,不是 satp 本身。拆开看:
 
@@ -378,7 +585,7 @@ A 运行时 TLB 里缓存了 `0x1000 → 0xA000`。切到 B 只写 `satp` 不 fl
 **④ 三个执行点**
 
 | 位置 | 方向 | 代码 |
-|------|------|------|
+| --- | --- | --- |
 | `kvminithart()` | Bare → 内核页表 | `w_satp(...)` 后 `sfence_vma()`(`vm.c:61`) |
 | `uservec` | 用户 → 内核 | `csrw satp, t1` 后 `sfence.vma zero, zero`(`trampoline.S:78–79`) |
 | `userret` | 内核 → 用户 | `csrw satp, a1` 后 `sfence.vma zero, zero`(`trampoline.S:96–97`) |
@@ -402,19 +609,19 @@ CPU 既不记得页表,也不记得 satp 历史;它只有:
 
 > **一句话**:`satp` 管"用哪张表",TLB 管"最近查过的结果";换表必须让缓存失效,否则旧的翻译结果会串到新地址空间。
 
-### 进程切换时 `satp` 在哪切(完整时间线)
+### 进程切换时 `satp` 在哪切（完整时间线）
 
 `satp` 的切换不在调度器 `swtch()` 里,而在 **`trampoline.S`**,每次用户态/内核态往返各一次:
 
 ```asm
-# 进内核: kernel/trampoline.S  uservec
+# 进内核: kernel/trampoline.S uservec
 ld t1, 0(a0)            # t1 = p->trapframe->kernel_satp
 csrw satp, t1           # 用户页表 → 内核页表
 sfence.vma zero, zero
 ```
 
 ```asm
-# 回用户: kernel/trampoline.S  userret
+# 回用户: kernel/trampoline.S userret
 # a1 = MAKE_SATP(p->pagetable)
 csrw satp, a1           # 内核页表 → 当前进程页表
 sfence.vma zero, zero
@@ -453,12 +660,12 @@ B 再 trap 进内核:
 所以准确说法是:**不是"每次进程切换切一次 satp",而是"每次返回用户态切一次 satp"**;进程切换恰好发生在两次返回用户态之间,看起来就像每个进程切一次。
 
 > 切换瞬间代码还能继续跑,是因为 trampoline 页在用户页表和内核页表里映射到**同一个虚拟地址** `TRAMPOLINE`:
->
+> 
 > ```c
 > kvmmap(TRAMPOLINE, (uint64)trampoline, PGSIZE, PTE_R | PTE_X);  // 内核页表
 > mappages(pagetable, TRAMPOLINE, PGSIZE, (uint64)trampoline, PTE_R | PTE_X); // 用户页表
 > ```
->
+> 
 > 两张表里 `TRAMPOLINE` 都指向同一段物理代码,所以 `csrw satp` 前后 PC 还能继续取下一条指令。而 `TRAPFRAME` 只映射在用户页表里,所以 `uservec` 必须在切换**之前**把 `sp`、`tp`、`kernel_trap`、`kernel_satp` 从 trapframe 读到寄存器。
 
 ### 打个比方
@@ -475,7 +682,8 @@ B 再 trap 进内核:
 
 ---
 
-## 3.4–3.5 物理内存分配与分配器:页从哪来、怎么串成链表、kalloc/kfree 到底做了什么
+<a id="sec-3-4"></a>
+## 3.4–3.5 物理内存分配与分配器：页从哪来、怎么串成链表、`kalloc`/`kfree` 到底做了什么
 
 这段话描述的是 xv6 的**物理页分配器**。用一句大白话说：
 
@@ -485,7 +693,7 @@ B 再 trap 进内核:
 
 ---
 
-### 1. 可分配的内存范围：`end` → `PHYSTOP`
+### 1\. 可分配的内存范围：`end` → `PHYSTOP`
 
 ```
 物理地址
@@ -541,7 +749,7 @@ end         ├── 内核结束
 
 ---
 
-### 2. 分配单位：一整页 4096 字节
+### 2\. 分配单位：一整页 4096 字节
 
 `kalloc()` 没有 `malloc(100)` 这种接口，只有：
 
@@ -553,7 +761,7 @@ void  kfree(void *pa);   // 归还一页
 不管你要 1 字节还是 4096 字节，都拿一整页。xv6 里需要动态内存的东西恰好都是页级的：
 
 | 用途 | 大小 |
-|------|------|
+| --- | --- |
 | 页表页 | 4096 |
 | 内核栈 | 4096 |
 | 用户进程的代码/数据/栈页 | 4096 |
@@ -564,7 +772,7 @@ void  kfree(void *pa);   // 归还一页
 
 ---
 
-### 3. 空闲链表：链表节点就藏在空闲页里
+### 3\. 空闲链表：链表节点就藏在空闲页里
 
 关键技巧：**空闲页反正没人用，干脆把“下一页的地址”存在它自己的开头。**
 
@@ -597,7 +805,7 @@ kmem.freelist
 
 ---
 
-### 4. `kalloc()`：从表头摘一页
+### 4\. `kalloc()`：从表头摘一页
 
 ```c
 void *kalloc(void) {
@@ -627,7 +835,7 @@ O(1)，就是从链表头摘一个节点。
 
 ---
 
-### 5. `kfree()`：挂回表头
+### 5\. `kfree()`：挂回表头
 
 ```c
 void kfree(void *pa) {
@@ -656,7 +864,7 @@ void kfree(void *pa) {
 
 ---
 
-### 6. 用具体地址走一遍
+### 6\. 用具体地址走一遍
 
 假设 `end` 向上取整后是 `0x80020000`，`PHYSTOP = 0x88000000`。
 
@@ -699,7 +907,7 @@ freelist → 0x87fff000 → 0x87ffd000 → ...
 
 ---
 
-### 7. 为什么这样设计
+### 7\. 为什么这样设计
 
 **优点**
 
@@ -718,7 +926,7 @@ freelist → 0x87fff000 → 0x87ffd000 → ...
 
 ---
 
-### 8. 几个容易忽略的点
+### 8\. 几个容易忽略的点
 
 - **`kfree` 的参数是物理地址**：`kalloc` 返回的也是物理地址。因为内核是恒等映射，这个地址可以**直接当指针**用（`r->next = ...` 就是在写这一页）。
 - **链表的 `next` 只在页空闲时有效**：一旦 `kalloc` 把这页交出去，调用者可能立刻覆盖开头 8 字节，链表节点就不存在了。
@@ -733,7 +941,9 @@ freelist → 0x87fff000 → 0x87ffd000 → ...
 
 ---
 
-### 追问 1：`pa_start` / `pa_end` 是哪到哪
+### 追问
+
+#### 追问 1：`pa_start` / `pa_end` 是哪到哪
 
 ```c
 void kinit() {
@@ -743,7 +953,7 @@ void kinit() {
 ```
 
 | 参数 | 值 | 含义 |
-|------|-----|------|
+| --- | --- | --- |
 | `pa_start` | `end` | 链接器符号，内核 text/data/bss 结束后的第一个地址（`kernel.ld:43`） |
 | `pa_end` | `PHYSTOP` | `KERNBASE + 128MB = 0x88000000`（`kernel/memlayout.h` 里的定义） |
 
@@ -773,7 +983,7 @@ end         ├── 内核结束
 
 ---
 
-### 追问 2：`(struct run*)pa` 这个强转的妙用
+#### 追问 2：`(struct run*)pa` 这个强转的妙用
 
 **出处**：`books/ch3-pagetables.md` 3.5；`kernel/kalloc.c` 的 `kfree()`/`kalloc()`。
 
@@ -835,7 +1045,7 @@ kmem.freelist = r;         // 链表头指向这一页
 `(struct run*)pa` 本身不检查任何东西，但 xv6 保证了三个前提：
 
 | 前提 | 保证方式 |
-|------|----------|
+| --- | --- |
 | **地址对齐** | `kfree` 开头检查 `pa % PGSIZE == 0`；4096 对齐自然满足 8 字节对齐 |
 | **这块内存归分配器管** | `pa` 来自 `kalloc`，现在被释放，没有别人拥有它 |
 | **节点放得下** | `sizeof(struct run) = 8 << PGSIZE = 4096` |
@@ -949,7 +1159,7 @@ kmem.freelist = &r;        // 函数一返回，r 就没了！
 
 ---
 
-### 追问 3：为什么“一开始没人用”还要“释放”
+#### 追问 3：为什么“一开始没人用”还要“释放”
 
 因为这里的 **free 不是“归还给别人用过的内存”，而是“登记到分配器的可用池里”**。
 
@@ -1022,35 +1232,36 @@ struct run { struct run *next; };
 
 ---
 
-## 3.6 进程地址空间:0~MAXVA 都映射了吗?`p->sz` 记录什么?
+<a id="sec-3-6"></a>
+## 3.6 进程地址空间：0~MAXVA 都映射了吗？`p->sz` 记录什么？
 
 **出处**:`books/ch3-pagetables.md` 3.6(进程地址空间);`kernel/proc.h` 的 `p->sz`;`kernel/vm.c` 的 `uvmalloc`/`uvmunmap`;`kernel/exec.c`;`kernel/proc.c` 的 `growproc`。
 
 原文:
 
 > Each process has a separate page table, and when xv6 switches between processes, it also changes page tables. As Figure 2.3 shows, a process’s user memory starts at virtual address zero and can grow up to MAXVA (kernel/riscv.h:348), allowing a process to address in principle 256 Gigabytes of memory.
->
+> 
 > When a process asks xv6 for more user memory, xv6 first uses kalloc to allocate physical pages. It then adds PTEs to the process’s page table that point to the new physical pages. Xv6 sets the PTE_W, PTE_X, PTE_R, PTE_U, and PTE_V flags in these PTEs. Most processes do not use the entire user address space; xv6 leaves PTE_V clear in unused PTEs.
->
+> 
 > We see here a few nice examples of use of page tables. First, different processes’ page tables translate user addresses to different pages of physical memory, so that each process has private user memory. Second, each process sees its memory as having contiguous virtual addresses starting at zero, while the process’s physical memory can be non-contiguous. Third, the kernel maps a page with trampoline code at the top of the user address space, thus a single page of physical memory shows up in all address spaces.
->
+> 
 > Figure 3.4 shows the layout of the user memory of an executing process in xv6 in more detail. The stack is a single page, and is shown with the initial contents as created by exec. Strings containing the command-line arguments, as well as an array of pointers to them, are at the very top of the stack. Just under that are values that allow a program to start at main as if the function main(argc, argv) had just been called.
->
+> 
 > To detect a user stack overflowing the allocated stack memory, xv6 places an invalid guard page right below the stack. If the user stack overflows and the process tries to use an address below the stack, the hardware will generate a page-fault exception because the mapping is not valid. A real-world operating system might instead automatically allocate more memory for the user stack when it overflows.
 
 译文:
 
 > 每个进程都有单独的页表,当 xv6 在进程之间切换时,也会切换页表。如图 2.3 所示,进程的用户内存从虚拟地址 0 开始,最多可以增长到 `MAXVA` (kernel/riscv.h:348),原则上允许一个进程寻址 256 GB 的内存。
->
+> 
 > 当进程向 xv6 请求更多用户内存时,xv6 首先使用 `kalloc` 分配物理页,然后向进程的页表中添加指向这些新物理页的 PTE。xv6 在这些 PTE 中设置 `PTE_W`、`PTE_X`、`PTE_R`、`PTE_U` 和 `PTE_V` 标志。大多数进程不会用完整个用户地址空间;xv6 在未使用的 PTE 中保持 `PTE_V` 为清除状态。
->
+> 
 > 我们在这里看到几个使用页表的好例子。首先,不同进程的页表将用户地址转换为不同的物理内存页,因此每个进程都拥有私有的用户内存。其次,每个进程都认为自己的内存是从 0 开始的连续虚拟地址,而进程的物理内存可以是不连续的。第三,内核将包含蹦床代码的页映射到用户地址空间的顶部,因此同一个物理页会出现在所有地址空间中。
->
+> 
 > 图 3.4 更详细地展示了一个正在执行的进程在 xv6 中的用户内存布局。栈只有一个页,图中显示的是 `exec` 创建它时的初始内容。存放命令行参数的字符串以及指向它们的指针数组位于栈的最顶部。紧接其下的是让程序能够像刚刚调用过函数 `main(argc, argv)` 一样从 `main` 开始执行的值。
->
+> 
 > 为了检测用户栈是否溢出了已分配的栈内存,xv6 在栈的正下方放置一个无效的保护页。如果用户栈溢出,进程尝试使用栈下方的地址,硬件会因该映射无效而产生页错误异常。真实世界中的操作系统则可能在用户栈溢出时自动为其分配更多内存。
 
-### 问题 1:0 到 MAXVA 一开始全部都不映射,而是“用到才分配”吗?
+### 问题 1：0 到 MAXVA 一开始全部都不映射，而是“用到才分配”吗？
 
 方向对了一半:**确实大部分地址空间是“未映射”的,但并不是“0 到 MAXVA 一开始全都不映射、等第一次访问才分配”。**
 
@@ -1065,7 +1276,7 @@ xv6 的答案是:
 
 ---
 
-**1. 进程刚创建时:页表几乎是空的**
+**1\. 进程刚创建时:页表几乎是空的**
 
 ```c
 pagetable_t uvmcreate() {
@@ -1095,7 +1306,7 @@ TRAMPOLINE   已映射(蹦床代码)
 
 ---
 
-**2. `exec` 之后:程序需要的部分立刻被映射**
+**2\. `exec` 之后:程序需要的部分立刻被映射**
 
 `exec()` 做的是:
 
@@ -1130,11 +1341,11 @@ TRAMPOLINE  已映射
 MAXVA
 ```
 
-**[0, `p->sz`) 这一段是连续映射的**,不是稀疏的;`p->sz` 之上才是未映射区。
+**\[0, `p->sz`) 这一段是连续映射的**,不是稀疏的;`p->sz` 之上才是未映射区。
 
 ---
 
-**3. `sbrk`:也是“一次要多少,立刻映射多少”**
+**3\. `sbrk`:也是“一次要多少,立刻映射多少”**
 
 ```c
 int growproc(int n) {
@@ -1158,7 +1369,7 @@ sbrk(4096 * 100);   // 立刻分配并映射 100 页
 
 ---
 
-**4. “未使用的 PTE 保持 PTE_V=0”是什么意思**
+**4\. “未使用的 PTE 保持 PTE_V=0”是什么意思**
 
 有两种情况:
 
@@ -1189,7 +1400,7 @@ if((*pte & PTE_U) == 0) return 0;
 
 ---
 
-**5. 那“大多数进程不会用完整个地址空间”是什么意思**
+**5\. 那“大多数进程不会用完整个地址空间”是什么意思**
 
 `MAXVA` 是 256GB,但一个普通程序可能只用了:
 
@@ -1207,7 +1418,7 @@ text + data + 栈 + 少量堆  ≈ 几十 KB ~ 几 MB
 
 ---
 
-**6. 一个容易混的点:保护页不是 `PTE_V=0`**
+**6\. 一个容易混的点:保护页不是 `PTE_V=0`**
 
 xv6 的栈保护页是用 `uvmclear()` 实现的:
 
@@ -1221,10 +1432,10 @@ xv6 的栈保护页是用 `uvmclear()` 实现的:
 
 ---
 
-**7. 所以你的理解可以改成**
+**7\. 所以你的理解可以改成**
 
 > **进程地址空间不是一开始全部映射,也不是“第一次访问才分配”。**
->
+> 
 > - `exec`:把程序 text/data 和栈**立刻**映射好;
 > - `sbrk`:要扩展多少,就**立刻** `kalloc` + `mappages` 多少页;
 > - `fork`:把父进程已映射的页**立刻**复制一份;
@@ -1237,26 +1448,26 @@ xv6 的栈保护页是用 `uvmclear()` 实现的:
 
 ---
 
-### 问题 2:`p->sz = sz`,所以 `sz` 记录的是什么?
+### 问题 2：`p->sz = sz`，所以 `sz` 记录的是什么？
 
 **出处**:`books/ch3-pagetables.md` 3.7(代码讲解:sbrk);`kernel/proc.h:100` 的 `p->sz`;`kernel/proc.c` 的 `growproc`;`kernel/vm.c` 的 `uvmalloc`/`uvmdealloc`/`uvmunmap`。
 
 原文:
 
 > Sbrk is the system call for a process to shrink or grow its memory. The system call is implemented by the function growproc (kernel/proc.c:239). growproc calls uvmalloc or uvmdealloc, depending on whether n is postive or negative. uvmalloc (kernel/vm.c:229) allocates physical memory with kalloc, and adds PTEs to the user page table with mappages. uvmdealloc calls uvmunmap (kernel/vm.c:174), which uses walk to find PTEs and kfree to free the physical memory they refer to.
->
+> 
 > Xv6 uses a process’s page table not just to tell the hardware how to map user virtual addresses, but also as the only record of which physical memory pages are allocated to that process. That is the reason why freeing user memory (in uvmunmap) requires examination of the user page table.
 
 译文:
 
 > 进程通过 `sbrk` 系统调用来缩小或增长自己的内存。该系统调用由函数 `growproc` (kernel/proc.c:239) 实现。`growproc` 根据 `n` 是正数还是负数调用 `uvmalloc` 或 `uvmdealloc`。`uvmalloc` (kernel/vm.c:229) 使用 `kalloc` 分配物理内存,并使用 `mappages` 向用户页表添加 PTE。`uvmdealloc` 调用 `uvmunmap` (kernel/vm.c:174),后者使用 `walk` 找到 PTE,并使用 `kfree` 释放它们所引用的物理内存。
->
+> 
 > 在 xv6 中,进程的页表不仅是用于告诉硬件如何映射用户虚拟地址,同时也记录了分配给该进程的物理内存页(这也是内核中唯一一处记录相关信息的地方)。这也是为何我们在 `uvmunmap` 中释放用户内存时需要检查用户页表的原因。
 
 `p->sz` 记录的是:
 
 > **进程用户内存的“末尾地址”,也就是 program break(堆顶)。**
->
+> 
 > 因为用户虚拟地址从 0 开始,所以这个“末尾地址”的数值,恰好也等于“用户内存的字节大小”。
 
 `proc.h` 里的注释写得很直接:
@@ -1267,7 +1478,7 @@ uint64 sz;                   // Size of process memory (bytes)
 
 ---
 
-**1. 它表示哪一段**
+**1\. 它表示哪一段**
 
 ```
 0x0         text
@@ -1289,7 +1500,7 @@ MAXVA
 
 ---
 
-**2. 它一开始是多少**
+**2\. 它一开始是多少**
 
 **`exec` 之后**:
 
@@ -1325,7 +1536,7 @@ p->sz = 0;
 
 ---
 
-**3. `sbrk` 就是改这个值**
+**3\. `sbrk` 就是改这个值**
 
 ```c
 int growproc(int n) {
@@ -1355,7 +1566,7 @@ return addr;
 
 ---
 
-**4. 为什么 `exec` 里要最后才 `p->sz = sz`**
+**4\. 为什么 `exec` 里要最后才 `p->sz = sz`**
 
 `exec` 会先建一张**新的页表**,把程序加载进去;只有全部成功后才切换:
 
@@ -1370,10 +1581,10 @@ p->trapframe->epc = elf.entry;
 
 ---
 
-**5. 几个容易混的点**
+**5\. 几个容易混的点**
 
 | 问题 | 答案 |
-|------|------|
+| --- | --- |
 | `p->sz` 是物理内存大小吗? | 不是,是用户虚拟地址的末尾 |
 | 是页数吗? | 不是,是字节数 |
 | 包含 trampoline/trapframe 吗? | 不包含,它们在高地址单独映射 |
@@ -1388,6 +1599,7 @@ p->trapframe->epc = elf.entry;
 
 ---
 
+<a id="sec-other"></a>
 ## 其它待补充的点
 
 - (待写)
