@@ -97,17 +97,25 @@ exec(char *path, char **argv)
   if(copyout(pagetable, sp, (char *)ustack, (argc+1)*sizeof(uint64)) < 0)
     goto bad;
 
-  // arguments to user main(argc, argv)
-  // argc is returned via the system call return
-  // value, which goes in a0.
-  p->trapframe->a1 = sp;
+  // 同步新用户映射到内核页表：[0, sz) 镜像，清 PTE_U
+  if(uvm2k(pagetable, p->kernel_pagetable, 0, sz) < 0)
+    goto bad;
+
+  // 新映像若比旧映像小，清掉旧映像留在内核页表里的尾部镜像
+  if(oldsz > sz)
+    uvm2k_unmap(p->kernel_pagetable, oldsz, sz);
 
   // Save program name for debugging.
   for(last=s=path; *s; s++)
     if(*s == '/')
       last = s+1;
   safestrcpy(p->name, last, sizeof(p->name));
-    
+
+  // arguments to user main(argc, argv)
+  // argc is returned via the system call return
+  // value, which goes in a0.
+  p->trapframe->a1 = sp;
+
   // Commit to the user image.
   oldpagetable = p->pagetable;
   p->pagetable = pagetable;

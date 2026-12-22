@@ -6,76 +6,347 @@
 
 ### 第一部分：第 3 章内容讲解
 
-- [3.2 内核地址空间整体布局：PHYSTOP 到 MAXVA 怎么映射？直接映射在哪里？](#sec-layout)
-- [内核页表和用户页表的作用与区别](#sec-page-tables)
-- [直接映射与间接映射的关系](#sec-mapping-types)
+- [3.1 直接映射与间接映射的关系](#sec-mapping-types)
+- [3.2 内核页表映射的空间：各虚拟地址映射了什么？](#sec-layout)
+- [3.3 `p->kstack`：内核栈里放什么？](#sec-kstack)
+- [3.4 用户页表映射的空间：各虚拟地址映射了什么？](#sec-user-space)
+- [3.5 内核页表和用户页表的作用与区别](#sec-page-tables)
+- [3.6 为什么让 MMU 代替内核软件查用户页表？](#sec-copyin-new)
 
 ### 第二部分：我的疑问与解答
 
-- [3.2 内核栈保护页：问题、方案与取舍](#sec-3-2)
-- [3.3 创建一个地址空间：`satp` 与 TLB](#sec-3-3)
-- [3.4–3.5 物理内存分配与分配器](#sec-3-4)
-- [3.6 进程地址空间：`p->sz` 记录什么](#sec-3-6)
-- [其它待补充的点](#sec-other)
+- [3.7 内核栈保护页：问题、方案与取舍](#sec-3-2)
+- [3.8 创建一个地址空间：`satp` 与 TLB](#sec-3-3)
+- [3.9 物理内存分配与分配器](#sec-3-4)
+- [3.10 进程地址空间：`p->sz` 记录什么](#sec-3-6)
+- [3.11 疑惑：内核访问 srcva 时，硬件怎么知道它是虚拟地址？](#sec-mmu-va)
+- [3.12 其它待补充的点](#sec-other)
+
+### 第三部分：做实验遇到的错误
+
+- [3.13 错误 1：fork 里 uvm2k 失败导致子进程用户页泄漏](#sec-exp-err-1)
+- [3.14 错误 2：panic("remap") —— 重复映射已有 VA](#sec-exp-err-2)
+
+### 第四部分：代码解读
+
+- [3.15 exec 函数解读](#sec-code-exec)
 
 ---
 
 # 第一部分：第 3 章内容讲解
 
+<a id="sec-mapping-types"></a>
+## 3.1 直接映射与间接映射的关系
+
+### 1. 两者的共同点
+
+不管直接还是间接，**都是通过页表做虚拟地址 `va` 到物理地址 `pa` 的翻译**：
+
+```text
+va ──PTE 查表──> pa
+```
+
+硬件机制完全一样，都是 Sv39 三级页表、PTE 里存物理页号 + 权限位。
+
+区别只在于：
+
+```text
+直接映射：va == pa
+间接映射：va != pa（虚拟地址独立选，指向任意物理页）
+```
+
+所以“直接映射”不是“没有页表”，也不是硬件特殊模式，它只是**页表翻译结果恰好等于原虚拟地址**的一种映射方式。
+
+### 2. 直接映射
+
+直接映射就是把一段物理地址区域按同样的虚拟地址铺开。xv6 内核里 `va == pa` 的映射有多段、并不连续：
+
+```text
+设备 MMIO（不是 RAM，但也是 va == pa）:
+  0x02000000 CLINT   -> pa 0x02000000   R|W
+  0x0C000000 PLIC    -> pa 0x0C000000   R|W
+  0x10000000 UART0   -> pa 0x10000000   R|W
+  0x10001000 VIRTIO0 -> pa 0x10001000   R|W
+
+内核 RAM:
+  0x80000000 KERNBASE..etext  -> pa 相同   R|X   内核代码
+  etext..0x87FFFFFF           -> pa 相同   R|W   内核数据 + 空闲 RAM
+```
+
+在 xv6 里由 `kvmmake()` 中的 `mappages()` 建立，每条 `va` 和 `pa` 传同一个值：
+
+```c
+mappages(pt, CLINT,   0x10000,  CLINT,   PTE_R | PTE_W);
+mappages(pt, PLIC,    0x400000, PLIC,    PTE_R | PTE_W);
+mappages(pt, UART0,   PGSIZE,   UART0,   PTE_R | PTE_W);
+mappages(pt, VIRTIO0, PGSIZE,   VIRTIO0, PTE_R | PTE_W);
+mappages(pt, KERNBASE, (uint64)etext-KERNBASE, KERNBASE, PTE_R | PTE_X);
+mappages(pt, (uint64)etext, PHYSTOP-(uint64)etext, (uint64)etext, PTE_R | PTE_W);
+```
+
+这些区域合起来就是内核页表的直接映射部分；它们不是一段连续地址，之间夹着大片未映射空洞。
+
+**直接映射的好处**：
+
+- 内核拿到任何物理地址 `pa`，直接写 `(char*)pa` 就能访问
+- `kalloc()` 返回的物理页不用再建映射，也不用记录它对应的虚拟地址
+- 代码简单，`va == pa` 到处成立
+
+**直接映射的代价**：
+
+- 映射是按整块区域铺开的，这段虚拟地址必须全部有映射，不能随便留洞
+- 想留一个保护页，就得把某个已经映射的 `va` 取消，而那个 `va` 背后对应真实物理 RAM，会引出“物理页浪费或重映射”的问题
+
+### 3. 间接映射
+
+间接映射就是虚拟地址和物理地址**没有固定相等关系**，虚拟地址可以放到任何位置，指向任何物理页：
+
+```text
+va 0x3FFFFFD000 (KSTACK(0)) -> pa 0x87f... （kalloc 随机给的物理页）
+va 0x3FFFFFF000 (TRAMPOLINE) -> pa 0x80007000
+va 0x00000000 (用户代码)     -> pa 0x87f...
+va 0x00001000 (用户数据)     -> pa 0x87e...
+```
+
+xv6 里典型例子：
+
+- 用户页表：用户 VA `0x0`、`0x1000` 等映射到任意物理页
+- 内核的 `KSTACK(p)`：高虚拟地址映射到 `kalloc()` 分配的任意物理栈页
+- 内核的 `TRAMPOLINE`：高虚拟地址映射到内核镜像里的 trampoline 物理页
+- `TRAPFRAME`：高虚拟地址映射到 `p->trapframe` 物理页
+
+**间接映射的好处**：
+
+- 虚拟地址空间可以按需要设计，不受物理页位置限制
+- 进程都从 `va=0` 开始，看到的地址连续，物理页可以任意不连续
+- 可以在高地址留一个“没映射的虚拟空位”做保护页，不占物理页
+- 同一个物理页可以映射到多个虚拟地址（共享）
+
+**间接映射的代价**：
+
+- 建表/拆表更麻烦，要管理 PTE、TLB、释放
+- 要专门算好虚拟地址放在哪
+- 修改页表后要 `sfence_vma()`
+
+### 4. 两者的关系：不是互相替代，而是可以共存
+
+同一张页表里可以同时有直接映射和间接映射。
+
+#### 例 1：全局内核页表
+
+```text
+va 0x02000000            -> pa 0x02000000       （直接映射：CLINT 设备）
+va 0x0C000000            -> pa 0x0C000000       （直接映射：PLIC 设备）
+va 0x10000000            -> pa 0x10000000       （直接映射：UART0）
+va 0x10001000            -> pa 0x10001000       （直接映射：VIRTIO0）
+va 0x80000000..0x87FFFFFF -> pa 相同地址         （直接映射：内核 RAM/代码/数据）
+va 0x3FFFFFF000          -> trampoline 物理页   （间接映射：TRAMPOLINE）
+va 0x3FFFFFD000          -> kstack 物理页       （间接映射：KSTACK）
+```
+
+这就是为什么“内核页表直接映射所有物理内存”这句话容易误解：
+
+> 不是“内核页表里所有映射都是直接映射”，也不是“直接映射只有 RAM”：内核 RAM 和几个低地址设备区是直接映射；高地址的蹦床页、内核栈是间接映射。
+
+#### 例 2：同一个物理页可以同时有直接和间接两种映射
+
+比如 trampoline 物理页：
+
+```text
+物理页 P = 0x80007000（trampoline 代码所在物理页）
+
+在内核页表里：
+  va 0x80007000   -> pa 0x80007000  （直接映射区，内核代码的一部分）
+  va 0x3FFFFFF000 -> pa 0x80007000  （TRAMPOLINE，间接映射到高地址）
+
+在用户页表里：
+  va 0x3FFFFFF000 -> pa 0x80007000  （TRAMPOLINE，间接映射）
+```
+
+同理，用户进程的某个物理页 P：
+
+```text
+在用户页表里：
+  va 0x1000 -> pa P          （对用户来说间接映射）
+在内核页表里：
+  va P      -> pa P          （内核直接映射区，va == pa）
+```
+
+也就是说：**对内核而言，所有 RAM 的物理页都已经有一份直接映射路径；间接映射只是再给某些物理页挂上额外的虚拟地址。**
+
+#### 例 3：为什么用户页表没有直接映射
+
+用户进程不能访问物理 RAM 的 `va == pa` 地址，所以用户页表只包含间接映射：
+
+```text
+va 0x0    -> pa 0x87f...
+va 0x1000 -> pa 0x87e...
+...
+va TRAMPOLINE/TRAPFRAME -> 高地址特殊物理页
+```
+
+如果用户页表也直接映射 `va=pa`，那所有物理内存都对用户可见，隔离就没了。
+
+### 5. 一句话总结关系
+
+> **直接映射和间接映射都靠页表完成 `va -> pa` 翻译；直接映射只是 `va == pa` 的特例。**
+>
+> - 直接映射：给内核一块“物理地址就是虚拟地址”的快捷通道，方便内核用物理地址当指针
+> - 间接映射：让虚拟地址和物理地址解耦，实现用户进程隔离、高地址栈/蹦床、保护页空洞、共享物理页
+> - 同一张页表可以两者混用；同一个物理页也可以同时拥有直接映射地址和若干间接映射地址
+> - 内核页表 = 内核 RAM 直接映射 + 低地址设备 MMIO 恒等映射（CLINT/PLIC/UART0/VIRTIO0）+ TRAMPOLINE/KSTACK 间接映射；用户页表 = 基本只有间接映射
+
+---
+
 <a id="sec-layout"></a>
-## 3.2 内核地址空间整体布局：PHYSTOP 到 MAXVA 怎么映射？直接映射在哪里？
+## 3.2 内核页表映射的空间：各虚拟地址映射了什么？
 
 ![xv6 内核虚拟地址空间布局](figures/ch3-kernel-address-space.svg)
 
-**核心结论**：`PHYSTOP` 到 `MAXVA` 中间绝大部分没有映射；内核地址空间主要有两块映射：
+内核页表由 `kernel/vm.c` 的 `kvmmake()` 建立，映射分为直接映射和间接映射。
 
-- **直接映射区** `[KERNBASE, PHYSTOP)`：`va == pa`
-- **高地址特殊映射区**（`MAXVA` 附近）：`TRAMPOLINE`、`TRAPFRAME`、`KSTACK(p)`
+### 直接映射（`va == pa`）
 
-```c
-#define KERNBASE   0x80000000L                  // 2GB
-#define PHYSTOP    (KERNBASE + 128*1024*1024)   // 0x88000000
-#define MAXVA      (1L << 38)                   // 0x4000000000，256GB
-#define TRAMPOLINE (MAXVA - PGSIZE)             // 0x3FFFFFF000
-#define TRAPFRAME  (TRAMPOLINE - PGSIZE)        // 0x3FFFFFE000
-#define KSTACK(p)  (TRAMPOLINE - ((p)+1)* 2*PGSIZE)
-```
+| 虚拟地址 = 物理地址 | 映射内容 | 权限 |
+|---|---|---|
+| `0x02000000 .. 0x0200FFFF` | CLINT（本地中断/定时器，MMIO） | `R\|W` |
+| `0x0C000000 .. 0x0FFFFFFF` | PLIC（平台级中断控制器，MMIO） | `R\|W` |
+| `0x10000000 .. 0x10000FFF` | UART0（串口，MMIO） | `R\|W` |
+| `0x10001000 .. 0x10001FFF` | VIRTIO0（virtio 磁盘，MMIO） | `R\|W` |
+| `0x80000000 .. etext-1` | 内核代码段 | `R\|X` |
+| `etext .. 0x87FFFFFF` | 内核数据 + 全部空闲物理 RAM | `R\|W` |
 
-> 注：`books/ch3-pagetables.md` 的正文和图 3.3 写的是 `0x86400000`（旧值，100MB）；本仓库 `kernel/memlayout.h` 和 `Makefile` 的 `-m 128M` 实际使用 `0x88000000`。以代码为准。
-
-### PHYSTOP 到 MAXVA 之间怎么映射？
-
-- 从 `PHYSTOP`（`0x88000000`）直到高地址栈区之前：**完全不映射**，访问触发 page fault
-- `MAXVA` 附近只有几页映射：
-  - `TRAMPOLINE` → trampoline 物理页，`PTE_R | PTE_X`
-  - `TRAPFRAME` → 只出现在用户页表，指向 `p->trapframe`，`PTE_R | PTE_W`
-  - `KSTACK(p)` → `kalloc()` 分配的物理栈页，`PTE_R | PTE_W`
-  - `KSTACK(p) - PGSIZE` → 不建立 PTE，作为 guard 保护页
-
-### 直接映射在哪里？
-
-在 `kernel/vm.c` 的 `kvminit()` 里：
+这些直接映射都在 `kvmmake()` 里用 `mappages()` 建立：
 
 ```c
-// 内核代码：va = pa，R|X
-kvmmap(KERNBASE, KERNBASE, (uint64)etext-KERNBASE, PTE_R | PTE_X);
-// 内核数据 + 空闲 RAM：va = pa，R|W
-kvmmap((uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
+mappages(pt, CLINT,   0x10000,  CLINT,   PTE_R | PTE_W);
+mappages(pt, PLIC,    0x400000, PLIC,    PTE_R | PTE_W);
+mappages(pt, UART0,   PGSIZE,   UART0,   PTE_R | PTE_W);
+mappages(pt, VIRTIO0, PGSIZE,   VIRTIO0, PTE_R | PTE_W);
+
+mappages(pt, KERNBASE, (uint64)etext-KERNBASE, KERNBASE, PTE_R | PTE_X);
+mappages(pt, (uint64)etext, PHYSTOP-(uint64)etext, (uint64)etext, PTE_R | PTE_W);
 ```
 
-- 两条调用的 `va` 和 `pa` 相同，所以 `[KERNBASE, PHYSTOP)` 全部 `va == pa`，内核可以直接 `(char*)pa` 访问物理内存
-- `UART0`、`VIRTIO0`、`CLINT`、`PLIC` 也恒等映射（`va == pa`），但位于 `KERNBASE` 以下，不属于内核 RAM 直接映射区
-- `TRAMPOLINE` 和 `KSTACK` 是**间接映射**（`va != pa`），与直接映射区互不干扰
+- 设备 MMIO（`CLINT`、`PLIC`、`UART0`、`VIRTIO0`）不是 RAM，但同样 `va == pa`，内核通过普通访存读写设备寄存器
+- 内核 RAM 直接映射 `[KERNBASE, PHYSTOP)`：`kalloc()` 返回的物理地址可以直接当虚拟地址用
+- 这些直接映射区域**不连续**，中间都是未映射空洞，访问会 page fault
+- 常量以 `kernel/memlayout.h` / `kernel/riscv.h` 为准：`KERNBASE = 0x80000000`，`PHYSTOP = 0x88000000`，`MAXVA = 0x4000000000`（书中图 3.3 的 `0x86400000` 是旧值）
 
-### guard 保护页占不占物理内存？
+### 间接映射（`va != pa`，高地址区）
 
-不占。高地址方案里 `guard` 只是没有 PTE 的虚拟地址空位，从未向 `kalloc()` 申请物理页，浪费的只有 4KB 虚拟地址空间。用户栈的 guard 则是另一种实现：用 `uvmclear()` 清掉 `PTE_U`，`PTE_V` 仍为 1，用户态访问才触发 page fault。
+| 虚拟地址 | 映射到 | 权限 | 说明 |
+|---|---|---|---|
+| `TRAMPOLINE = 0x3FFFFFF000` | trampoline 物理页 | `R\|X` | 用户页表和内核页表都映射到同一个物理页 |
+| `TRAPFRAME = 0x3FFFFFE000` | `p->trapframe` 物理页 | `R\|W` | 只映射在用户页表里 |
+| `KSTACK(p)` | `kalloc()` 分配的内核栈物理页 | `R\|W` | 每个进程的内核栈 |
+| `KSTACK(p) - PGSIZE` | 不映射 | - | guard 保护页，栈溢出触发 page fault |
 
+- guard 页没有 PTE，也不占物理页，只占一段虚拟地址
+- `PHYSTOP` 到高地址区之间基本都是未映射空洞；`PHYSTOP` 到 `MAXVA` 不是一整段有效区域
+- 用户栈的 guard 是另一种做法：`uvmclear()` 清 `PTE_U`，`PTE_V` 仍为 1
+
+### 和用户地址的关系
+
+用户虚拟地址从 `0` 开始向上增长。如果第三部分把用户映射也加入每进程内核页表，会先遇到低地址设备直接映射：
+
+```text
+0x02000000 CLINT    0x0C000000 PLIC
+0x10000000 UART0    0x10001000 VIRTIO0
+0x80000000 KERNBASE
+```
+
+因此用户地址不能无限增长到设备映射上，否则会和已有内核映射冲突。实验说明以 `PLIC = 0x0C000000` 作为用户进程大小上限；代码里还存在更低的 `CLINT = 0x02000000`，同步用户映射时要注意不要随意覆盖已有内核映射。
+
+---
+
+<a id="sec-kstack"></a>
+## 3.3 `p->kstack`：内核栈里放什么？
+
+`p->kstack` 保存该进程内核栈的**高虚拟地址**，例如 `0x3FFFFFD000`：
+
+```c
+p->kstack = KSTACK((int)(p - proc));
+```
+
+它映射在 `p->kernel_pagetable` 中，背后是一页 `kalloc()` 分配的私有物理页，权限 `PTE_R | PTE_W`，不带 `PTE_U`。
+
+### 内核栈里放什么？
+
+内核态执行时的栈数据（栈向下增长）：
+
+```text
+p->kstack + PGSIZE   ← 初始 sp / 栈顶
+  内核系统调用调用链的栈帧
+  局部变量（struct elfhdr、ustack、buf0 等）
+  函数返回地址、spilled 寄存器
+p->kstack            ← 栈底
+p->kstack - PGSIZE   ← guard 保护页，不映射
+```
+
+具体例子：
+
+- `exec()` 的 `struct elfhdr elf`、`ustack[]`
+- `virtio_disk_rw()` 的局部变量 `buf0`（所以用 `kvmpa(&buf0)` 取它的物理地址）
+- `usertrap()` → `syscall()` → 具体系统调用这一整条调用链
+
+### 使用时机
+
+- 用户态运行用用户栈，`p->kstack` 暂时不用
+- trap/系统调用/中断进入内核：`uservec` 把 `sp` 设为 `p->kstack + PGSIZE`，之后内核 C 代码都在这页上执行
+- 进程 `sleep()` 或被切换走时，调用栈留在内核栈里；`p->context.sp` 指向当前位置，恢复后继续执行
+- 返回用户态前，`usertrapret()` 把 `p->kstack + PGSIZE` 写回 `trapframe->kernel_sp`
+
+### 几个要点
+
+- 每个进程独占：进程可能睡眠/被切走，内核调用帧必须保留到下次恢复
+- 固定在高地址，**不随 `sbrk()` 增长**；`sbrk()` 增长的是用户地址空间末尾 `p->sz`
+- `p->kstack - PGSIZE` 不建立映射，栈溢出触发 page fault → panic
+- 用户态不能访问：映射没有 `PTE_U`
+
+---
+
+<a id="sec-user-space"></a>
+## 3.4 用户页表映射的空间：各虚拟地址映射了什么？
+
+![xv6 用户页表地址空间布局](figures/ch3-user-address-space.svg)
+
+用户页表 `p->pagetable` 描述**每个进程自己的用户地址空间**，从 `va = 0` 开始。每个进程一份，由 `proc_pagetable()` / `exec()` / `fork()` / `sbrk()` 建立和维护。所有用户映射都是**间接映射**（`va != pa`）。
+
+### 用户页表映射一览
+
+| 虚拟地址 | 映射内容 | 权限 | 建立/说明 |
+|---|---|---|---|
+| `0x0` 起 | text、data/bss（ELF 段） | `PTE_U \| R \| W \| X` | `exec()` 按 `proghdr` 加载 |
+| 用户栈下面一页 | 用户栈 guard | `PTE_V=1`、`PTE_U=0` | `uvmclear()` 清 `PTE_U` |
+| 紧挨 guard 上面 | 用户栈（1 页） | `PTE_U \| R \| W \| X` | `sp` 从栈顶向下增长 |
+| 栈上面到 `p->sz` | 堆 heap | `PTE_U \| R \| W \| X` | `sbrk()` → `growproc()` → `uvmalloc()` 向上扩展 |
+| `TRAMPOLINE = 0x3FFFFFF000` | trampoline 物理页 | `PTE_R \| PTE_X`，无 `PTE_U` | 所有进程共用同一物理页 |
+| `TRAPFRAME = 0x3FFFFFE000` | `p->trapframe` 物理页 | `PTE_R \| PTE_W`，无 `PTE_U` | 每个进程自己的 trapframe |
+
+```text
+0x00000000   text
+             data / bss
+             guard（1 页，PTE_U=0）
+             用户栈（1 页，sp 向下生长）
+             heap（sbrk 向上增长）
+p->sz ───►   用户内存末尾
+             ... 未映射空洞 ...
+0x3FFFFFE000 TRAPFRAME
+0x3FFFFFF000 TRAMPOLINE
+0x4000000000 MAXVA
+```
+
+- **`p->sz`**：当前用户内存末尾；`sbrk()` 使它向上增长
+- **堆和栈方向相反**：栈向下（进入 guard 会 fault），堆向上（`sbrk` 扩展）
+- **`[0, p->sz)` 内每页都有 PTE**；`p->sz` 到 `TRAPFRAME` 之间是未映射空洞
+- **权限**：`uvmalloc()` 建的用户页统一为 `PTE_W | PTE_X | PTE_R | PTE_U`（可读写执行）；用户栈 guard 只清掉 `PTE_U`
+- **间接映射**：用户页的物理页由 `kalloc()` 任意分配，进程只看到从 0 开始的连续虚拟地址；不同进程同一 `va` 指向不同物理页
 
 ---
 
 <a id="sec-page-tables"></a>
-## 内核页表和用户页表的作用与区别
+## 3.5 内核页表和用户页表的作用与区别
 
 内核页表和用户页表都是 **RISC-V Sv39 三级页表**，格式完全一样（每级 512 个 PTE，根页表物理地址写入 `satp`）。区别不在于页表本身的格式，而在于**它映射了什么、给谁用、什么时候装进 `satp`**。
 
@@ -89,6 +360,14 @@ kvmmap((uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
 - 用户栈的保护页：`uvmclear()` 清掉 `PTE_U`，`PTE_V` 仍为 1
 - 高地址 `TRAMPOLINE`：所有进程共用同一物理页，`PTE_R | PTE_X`（没有 `PTE_U`，陷入内核后由 S 模式执行）
 - 高地址 `TRAPFRAME`：映射该进程的 trapframe，`PTE_R | PTE_W`
+
+**用户页表里没有映射**：
+
+- 内核代码/数据直接映射（`KERNBASE..PHYSTOP`）
+- 设备 MMIO 映射（`CLINT`、`PLIC`、`UART0`、`VIRTIO0`）
+- 内核栈 `KSTACK(p)`
+
+因此用户 `sbrk()` 把地址长到 `0x02000000`、`0x0C000000` 时，用户页表本身完全可以映射成普通用户页；只有第三部分把用户映射镜像进 `p->kernel_pagetable` 时，才会与内核页表已有的低地址设备映射冲突，实验因此限制用户进程不能长到 `PLIC = 0x0C000000` 以上。
 
 **什么时候用**：
 
@@ -163,171 +442,86 @@ kvmmap((uint64)etext, (uint64)etext, PHYSTOP-(uint64)etext, PTE_R | PTE_W);
 
 关键点：**两张表的页表格式、`walk`/`mappages` 机制完全相同，区别只是映射内容和使用时机。** 用户页表负责“隔离进程、给用户一个私有地址空间”；内核页表负责“让内核能直接掌控全部物理内存和硬件，并在 S 模式执行代码”。两者通过 `TRAMPOLINE` 共享同一物理页完成用户态/内核态切换时 PC 不断裂。
 
+<a id="sec-copyin-new"></a>
+## 3.6 为什么让 MMU 代替内核软件查用户页表？
 
----
+![用户虚拟空间映射复制到内核虚拟空间](figures/ch3-copyin-kernel-user-map.svg)
 
-<a id="sec-mapping-types"></a>
-## 直接映射与间接映射的关系
+### 要做什么
 
-### 1. 两者的共同点
+1. 把用户页表 `p->pagetable` 里 `[0, p->sz)` 的有效叶子 PTE 镜像进 `p->kernel_pagetable`：同一个 `va`、同一个 `pa`，权限 `flags & ~PTE_U`
+2. 把 `kernel/vm.c` 里的 `copyin()` / `copyinstr()` 函数体换成调用 `kernel/vmcopyin.c` 的 `copyin_new()` / `copyinstr_new()`
+3. 在 `userinit` / `fork` / `exec` / `growproc` 同步镜像；限制 `p->sz < PLIC`，避免与内核低地址设备映射冲突
 
-不管直接还是间接，**都是通过页表做虚拟地址 `va` 到物理地址 `pa` 的翻译**：
+### 以前：内核软件自己查三级页表
 
-```text
-va ──PTE 查表──> pa
-```
+内核收到用户指针 `srcva`（例如 `copyin` 的源地址）时，当前 `satp` 指向的 `kernel_pagetable` 里没有用户 VA 映射，不能直接读。
 
-硬件机制完全一样，都是 Sv39 三级页表、PTE 里存物理页号 + 权限位。
-
-区别只在于：
-
-```text
-直接映射：va == pa
-间接映射：va != pa（虚拟地址独立选，指向任意物理页）
-```
-
-所以“直接映射”不是“没有页表”，也不是硬件特殊模式，它只是**页表翻译结果恰好等于原虚拟地址**的一种映射方式。
-
-### 2. 直接映射
-
-直接映射就是把一块连续的物理地址区域按同样的虚拟地址铺开：
+所以原来的 `copyin()` 只能：
 
 ```text
-某块物理 RAM:
-pa 0x80000000
-pa 0x80001000
-pa 0x80002000
-...
-pa 0x87fff000
-
-直接映射后的虚拟地址:
-va 0x80000000 -> pa 0x80000000
-va 0x80001000 -> pa 0x80001000
-va 0x80002000 -> pa 0x80002000
-...
-va 0x87fff000 -> pa 0x87fff000
+srcva
+  → walkaddr(p->pagetable, srcva)   内核软件按 Sv39 三级索引查用户页表
+  → 得到物理地址 pa
+  → memmove(dst, (void*)(pa + 页内偏移), n)
 ```
 
-在 xv6 里就是：
+每一页都要内核用 C 代码手动查 `L2 -> L1 -> L0 -> PTE`。
+
+### 现在：把用户映射放进当前内核页表，让 MMU 查
+
+把用户叶子 PTE 镜像进 `p->kernel_pagetable`（清 `PTE_U`）后，`copyin_new()` 只需要：
 
 ```c
-kvmmap(KERNBASE, KERNBASE, PHYSTOP - KERNBASE, PTE_R | PTE_W);
+// 检查 srcva 在 [0, p->sz) 内且不溢出
+memmove(dst, (void *)srcva, len);   // 直接解引用用户 VA
 ```
 
-或者两条分开的代码/数据映射，本质都是 `va` 和 `pa` 传同一个值。
+内核不再调用 `walkaddr()`。
 
-**直接映射的好处**：
+### MMU 为什么能代替软件查表？
 
-- 内核拿到任何物理地址 `pa`，直接写 `(char*)pa` 就能访问
-- `kalloc()` 返回的物理页不用再建映射，也不用记录它对应的虚拟地址
-- 代码简单，`va == pa` 到处成立
+1. **做的是同一件事**
+   MMU 硬件内部本来就有 Sv39 页表遍历器：按 `VPN[2] -> VPN[1] -> VPN[0]` 三级读页表，取出 PTE 里的 PPN，再拼上页内偏移得到 PA。  
+   原来的 `walkaddr()` 只是用 C 代码把这套查表过程又实现了一遍。
 
-**直接映射的代价**：
+2. **用哪张表由 `satp` 决定**
+   CPU 不认 C 变量 `p->kernel_pagetable`，只认 `satp`。软件把 `MAKE_SATP(p->kernel_pagetable)` 写进 `satp` 后，MMU 就以它的根页表自动遍历。  
+   现在这张表里已经有用户 VA 的映射，所以内核态访问 `srcva` 时，MMU 自动完成 `user VA -> pa`。
 
-- 映射是按整块区域铺开的，这段虚拟地址必须全部有映射，不能随便留洞
-- 想留一个保护页，就得把某个已经映射的 `va` 取消，而那个 `va` 背后对应真实物理 RAM，会引出“物理页浪费或重映射”的问题
+3. **权限检查也由 MMU 做**
+   镜像的用户 PTE 去掉了 `PTE_U`，S 模式访问才合法；用户态仍用 `p->pagetable` 里带 `PTE_U=1` 的原映射。权限位/有效位不对，MMU 直接触发 page fault。
 
-### 3. 间接映射
+4. **TLB 缓存**
+   翻译过的 `VA -> PA` 会缓存到 TLB，后续访问不用再走三级页表，比软件每次 `walk` 更快。
 
-间接映射就是虚拟地址和物理地址**没有固定相等关系**，虚拟地址可以放到任何位置，指向任何物理页：
+### 好处
 
-```text
-va 0x3FFFFFD000 (KSTACK(0)) -> pa 0x87f... （kalloc 随机给的物理页）
-va 0x3FFFFFF000 (TRAMPOLINE) -> pa 0x80007000
-va 0x00000000 (用户代码)     -> pa 0x87f...
-va 0x00001000 (用户数据)     -> pa 0x87e...
-```
+- `copyin` / `copyinstr` 变成“范围检查 + `memmove`”，内核代码大幅简化
+- 不再每页用软件 `walkaddr()` 查三级页表，交给硬件 MMU 自动翻译
+- TLB 命中时无需再走页表，比每次软件遍历更快
+- 内核可以像访问普通指针一样访问用户 VA，接口更自然
+- 每进程内核页表同时包含内核映射和用户映射，更接近真实操作系统
 
-xv6 里典型例子：
+### 代价
 
-- 用户页表：用户 VA `0x0`、`0x1000` 等映射到任意物理页
-- 内核的 `KSTACK(p)`：高虚拟地址映射到 `kalloc()` 分配的任意物理栈页
-- 内核的 `TRAMPOLINE`：高虚拟地址映射到内核镜像里的 trampoline 物理页
-- `TRAPFRAME`：高虚拟地址映射到 `p->trapframe` 物理页
+- 用户映射变化时（`userinit`/`fork`/`exec`/`sbrk`）必须在两边同步；缩小时也要删除
+- 内核页表里的用户映射必须去掉 `PTE_U`
+- `copyin_new()` 必须做范围/溢出检查，否则内核直接解引用用户指针会有安全问题
+- 用户地址从 0 增长，不能撞到内核低地址设备直接映射（`CLINT 0x02000000`、`PLIC 0x0C000000` 等），实验限制 `p->sz < PLIC`
+- 镜像的是**叶子页表项**，不是复制物理页数据；两边指向同一物理页
+- 本任务只需替换 `copyin` / `copyinstr`，`copyout` 不动
 
-**间接映射的好处**：
+### 一句话
 
-- 虚拟地址空间可以按需要设计，不受物理页位置限制
-- 进程都从 `va=0` 开始，看到的地址连续，物理页可以任意不连续
-- 可以在高地址留一个“没映射的虚拟空位”做保护页，不占物理页
-- 同一个物理页可以映射到多个虚拟地址（共享）
-
-**间接映射的代价**：
-
-- 建表/拆表更麻烦，要管理 PTE、TLB、释放
-- 要专门算好虚拟地址放在哪
-- 修改页表后要 `sfence_vma()`
-
-### 4. 两者的关系：不是互相替代，而是可以共存
-
-同一张页表里可以同时有直接映射和间接映射。
-
-#### 例 1：全局内核页表
-
-```text
-va 0x80000000..0x87FFFFFF -> pa 相同地址       （直接映射：内核 RAM/代码/数据）
-va 0x3FFFFFF000            -> trampoline 物理页 （间接映射：TRAMPOLINE）
-va 0x3FFFFFD000            -> kstack 物理页     （间接映射：KSTACK）
-```
-
-这就是为什么“内核页表直接映射所有物理内存”这句话容易误解：
-
-> 不是“内核页表里所有映射都是直接映射”，而是**内核 RAM 区域是直接映射**；高地址的蹦床页、内核栈仍然是间接映射。
-
-#### 例 2：同一个物理页可以同时有直接和间接两种映射
-
-比如 trampoline 物理页：
-
-```text
-物理页 P = 0x80007000（trampoline 代码所在物理页）
-
-在内核页表里：
-  va 0x80007000   -> pa 0x80007000  （直接映射区，内核代码的一部分）
-  va 0x3FFFFFF000 -> pa 0x80007000  （TRAMPOLINE，间接映射到高地址）
-
-在用户页表里：
-  va 0x3FFFFFF000 -> pa 0x80007000  （TRAMPOLINE，间接映射）
-```
-
-同理，用户进程的某个物理页 P：
-
-```text
-在用户页表里：
-  va 0x1000 -> pa P          （对用户来说间接映射）
-在内核页表里：
-  va P      -> pa P          （内核直接映射区，va == pa）
-```
-
-也就是说：**对内核而言，所有 RAM 的物理页都已经有一份直接映射路径；间接映射只是再给某些物理页挂上额外的虚拟地址。**
-
-#### 例 3：为什么用户页表没有直接映射
-
-用户进程不能访问物理 RAM 的 `va == pa` 地址，所以用户页表只包含间接映射：
-
-```text
-va 0x0    -> pa 0x87f...
-va 0x1000 -> pa 0x87e...
-...
-va TRAMPOLINE/TRAPFRAME -> 高地址特殊物理页
-```
-
-如果用户页表也直接映射 `va=pa`，那所有物理内存都对用户可见，隔离就没了。
-
-### 5. 一句话总结关系
-
-> **直接映射和间接映射都靠页表完成 `va -> pa` 翻译；直接映射只是 `va == pa` 的特例。**
->
-> - 直接映射：给内核一块“物理地址就是虚拟地址”的快捷通道，方便内核用物理地址当指针
-> - 间接映射：让虚拟地址和物理地址解耦，实现用户进程隔离、高地址栈/蹦床、保护页空洞、共享物理页
-> - 同一张页表可以两者混用；同一个物理页也可以同时拥有直接映射地址和若干间接映射地址
-> - 内核页表 = 内核 RAM/设备直接映射 + TRAMPOLINE/KSTACK 间接映射；用户页表 = 基本只有间接映射
+> **原来内核拿到用户指针时，因为内核页表没有用户映射，只能由内核软件 `walkaddr()` 手动走三级用户页表；现在把用户叶子 PTE 镜像进当前内核页表，硬件 MMU 就能按同一套 Sv39 规则自动完成三级查表，`copyin/copyinstr` 只要检查边界后直接 `memmove`。**
 
 ---
 
 # 第二部分：我的疑问与解答
 
 <a id="sec-3-2"></a>
-## 3.2 内核栈保护页：问题、方案与取舍
+## 3.7 内核栈保护页：问题、方案与取舍
 
 ### 1. 问题：高地址部分应该采用直接映射还是间接映射？
 
@@ -395,7 +589,7 @@ xv6 不在直接映射区挖洞，而是把内核栈放在最高端独立的虚�
 ---
 
 <a id="sec-3-3"></a>
-## 3.3 创建一个地址空间：`satp` 每次都被覆盖，CPU 怎么“记得”所有页表？换表到底发生在哪？
+## 3.8 创建一个地址空间：`satp` 每次都被覆盖，CPU 怎么“记得”所有页表？换表到底发生在哪？
 
 **出处**:`books/ch3-pagetables.md` 3.3 最后一段(TLB 与 `sfence.vma`,2020 书第 34 页);`kernel/vm.c` 的 `kvminithart()`;`kernel/trampoline.S` 的 `uservec`/`userret`;`kernel/trap.c` 的 `usertrapret()`。
 
@@ -683,7 +877,7 @@ B 再 trap 进内核:
 ---
 
 <a id="sec-3-4"></a>
-## 3.4–3.5 物理内存分配与分配器：页从哪来、怎么串成链表、`kalloc`/`kfree` 到底做了什么
+## 3.9 物理内存分配与分配器：页从哪来、怎么串成链表、`kalloc`/`kfree` 到底做了什么
 
 这段话描述的是 xv6 的**物理页分配器**。用一句大白话说：
 
@@ -1233,7 +1427,7 @@ struct run { struct run *next; };
 ---
 
 <a id="sec-3-6"></a>
-## 3.6 进程地址空间：0~MAXVA 都映射了吗？`p->sz` 记录什么？
+## 3.10 进程地址空间：0~MAXVA 都映射了吗？`p->sz` 记录什么？
 
 **出处**:`books/ch3-pagetables.md` 3.6(进程地址空间);`kernel/proc.h` 的 `p->sz`;`kernel/vm.c` 的 `uvmalloc`/`uvmunmap`;`kernel/exec.c`;`kernel/proc.c` 的 `growproc`。
 
@@ -1599,7 +1793,669 @@ p->trapframe->epc = elf.entry;
 
 ---
 
+<a id="sec-mmu-va"></a>
+## 3.11 疑惑：内核访问 srcva 时，硬件怎么知道它是虚拟地址？
+
+### 问题
+
+第三部分之后，`copyin_new()` 里直接写：
+
+```c
+memmove(dst, (void *)srcva, len);
+```
+
+这里没有调用 `walkaddr()`，也没有显式“调用 MMU”。硬件怎么知道 `srcva` 是虚拟地址、又怎么自动得到物理地址？
+
+### 解决：MMU 不需要被调用，分页开启后所有访存地址默认是 VA
+
+- 指针只是寄存器里的一个数值，没有虚拟/物理标签；C 变量名 `srcva` 对 CPU 没有意义
+- CPU 只看当前 `satp`：
+  - `satp.MODE = Bare`：访存地址直接当物理地址
+  - `satp.MODE = Sv39`（xv6 启动 `kvminithart()` 后一直是）：每条取指/load/store 的有效地址都自动送入 MMU，作虚拟地址
+- 软件只需提前做好两件事：
+  1. 把用户叶子 PTE 镜像进当前内核页表 `p->kernel_pagetable`：同一 VA、同一 PA，清 `PTE_U`
+  2. 让 `satp` 指向它：调度器 `w_satp(MAKE_SATP(p->kernel_pagetable))`，`uservec` 从 `trapframe->kernel_satp` 恢复
+
+### MMU 内部流程
+
+执行 `ld a0, 0(a1)`（`a1 = srcva`）时，硬件自动：
+
+```text
+1. 由 satp 找到根页表物理地址
+2. 用 srcva 的 VPN[2]、VPN[1]、VPN[0] 逐级读 PTE
+3. 叶子 PTE 检查 PTE_V 和权限 R/W/X/U
+4. 取 PTE 中的 PPN，拼上 offset，得到 PA
+5. 用 PA 访问内存，并把翻译结果缓存到 TLB
+```
+
+- 以后同一页 TLB 命中，直接得到 PA，不再走三级页表
+- `PTE_V=0`、权限不对（如 S 模式访问 `PTE_U=1`）→ page fault
+- 修改页表/`satp` 后要 `sfence_vma()` 清 TLB
+
+### 物理地址只出现在哪里？
+
+正常 C 指针都是虚拟地址；物理页号只出现在：
+
+- `satp` 的根页表 PPN
+- PTE 里的 PPN
+
+旧 `copyin` 里 `pa = walkaddr(p->pagetable, srcva)` 是内核用 C 代码手动读用户页表算 PA；之后 `(void *)(pa + off)` 也还是走 MMU，只是内核页表里有 `va == pa` 的直接映射。
+
+### 一句话
+
+> **硬件不识别哪个变量“是虚拟地址”；Sv39 模式下指令产生的所有访存地址都被当作虚拟地址送入 MMU。软件把用户映射写进 `satp` 指向的内核页表后，`memmove` 的普通 load/store 就自动由 MMU 三级查表得到 PA，不需要显式调用或 `walkaddr`。**
+
+---
+
 <a id="sec-other"></a>
-## 其它待补充的点
+## 3.12 其它待补充的点
 
 - (待写)
+
+
+---
+
+# 第三部分：做实验遇到的错误
+
+<a id="sec-exp-err-1"></a>
+## 3.13 错误 1：fork 里 uvm2k 失败导致子进程用户页泄漏
+
+### 1. 先把几个名词说清楚
+
+假设父进程要复制的用户内存占 3 页。`fork()` 调用：
+
+```c
+uvmcopy(p->pagetable, np->pagetable, p->sz);
+```
+
+成功后，发生了这些事：
+
+- `np->pagetable`：子进程的**用户页表**
+- `kalloc()` 给子进程分配了 3 个**新的物理页**（父进程的物理页不会被共享），记作：
+  - `A`：对应子进程用户虚拟地址 `va0`
+  - `B`：对应 `va1`
+  - `C`：对应 `va2`
+- 子进程用户页表里的叶子 PTE 是：
+  ```text
+  va0 -> pa A（PTE_U=1）
+  va1 -> pa B（PTE_U=1）
+  va2 -> pa C（PTE_U=1）
+  ```
+- 此时这三页 `A/B/C` **只属于子进程的用户页表 `np->pagetable`**
+
+### 2. 原版 fork 为什么不会漏？
+
+```c
+if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
+  freeproc(np);
+  ...
+  return -1;
+}
+np->sz = p->sz;
+```
+
+- **`uvmcopy` 自己失败**：它把已经复制出的子进程用户页回滚：
+  ```c
+  uvmunmap(new, 0, i / PGSIZE, 1);   // do_free=1：unmap 并 kfree 子进程用户物理页
+  ```
+  所以 A/B/C 不会漏
+- **`uvmcopy` 成功**：下一句立刻 `np->sz = p->sz`，中间没有会失败并调用 `freeproc()` 的代码，不会出现“子进程物理页已分配、但 `np->sz` 还是 0”的状态
+
+### 3. 加入 uvm2k 后失败链出了什么问题？
+
+修改前（bug）：
+
+```c
+if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
+  freeproc(np);
+  release(&np->lock);
+  return -1;
+}
+
+if(uvm2k(np->pagetable, np->kernel_pagetable, p->sz) < 0){
+  freeproc(np);          // ← 此时 np->sz 还是 0
+  release(&np->lock);
+  return -1;
+}
+
+np->sz = p->sz;
+```
+
+`uvm2k()` 本来要做的事：
+
+```text
+对于子进程用户页表里 va0 -> A、va1 -> B、va2 -> C 这些叶子 PTE，
+在子进程内核页表 np->kernel_pagetable 里再写一份：
+  va0 -> A（清 PTE_U）
+  va1 -> B（清 PTE_U）
+  va2 -> C（清 PTE_U）
+```
+
+注意：**`uvm2k` 不分配新的物理页**，它只是把内核页表里的 PTE 也指向子进程已经有的物理页 A/B/C。执行到一半，A/B/C 同时被子进程用户页表和内核页表引用。
+
+现在假设 `uvm2k()` 失败：
+
+1. **`uvm2k` 自己只能清内核页表里的镜像 PTE**：
+   ```c
+   uvmunmap(kernel_table, 0, i/PGSIZE, 0);   // do_free=0
+   ```
+   只删除 `np->kernel_pagetable` 里已经写入的 `va -> A/B/C` 映射，**不能释放 A/B/C 物理页**  
+   因为 A/B/C 此时仍在子进程用户页表 `np->pagetable` 里被引用着，如果这里 `kfree` 了，后续清理用户页表又会释放一次，double free
+
+2. **`fork()` 看到 `uvm2k` 失败，调用 `freeproc(np)`**  
+   `freeproc` 清理子进程用户页表的调用：
+   ```c
+   proc_freepagetable(np->pagetable, np->sz);
+   ```
+   它内部：
+   ```c
+   uvmfree(np->pagetable, np->sz);
+   ```
+   `uvmfree` 的真实行为：
+   ```c
+   if(sz > 0)
+     uvmunmap(np->pagetable, 0, PGROUNDUP(sz)/PGSIZE, 1);  // 取消用户页映射并 kfree 叶子物理页
+   freewalk(np->pagetable);                              // 只释放页表页
+   ```
+
+3. **bug 就在这里：此时 `np->sz` 还是 0**（因为 `np->sz = p->sz` 写在 `uvm2k` 之后）：
+   - `if(sz > 0)` 不成立
+   - `uvmunmap(np->pagetable, ..., 1)` 被跳过
+   - `proc_freepagetable` 只 `freewalk` 释放了子进程用户页表的页表页
+   - **叶子物理页 A/B/C 既没被 unmap，也没被 kfree**
+   - 子进程页表结构也被释放后，再也没有任何路径能找到 A/B/C → **内存泄漏**
+
+![fork 中 uvm2k 失败导致子进程用户页泄漏](figures/ch3-fork-uvm2k-leak.svg)
+
+### 4. 修复前后对比
+
+修改前：
+
+```c
+if(uvmcopy(...) < 0){ freeproc(np); ... return -1; }
+
+if(uvm2k(np->pagetable, np->kernel_pagetable, p->sz) < 0){
+  freeproc(np);          // np->sz == 0 → 清不到 A/B/C
+  release(&np->lock);
+  return -1;
+}
+
+np->sz = p->sz;
+```
+
+修改后：
+
+```c
+if(uvmcopy(...) < 0){ freeproc(np); ... return -1; }
+
+np->sz = p->sz;          // 先记下子进程用户内存大小
+
+if(uvm2k(np->pagetable, np->kernel_pagetable, np->sz) < 0){
+  freeproc(np);          // 按 np->sz 释放 A/B/C 和子进程用户页表
+  release(&np->lock);
+  return -1;
+}
+```
+
+修复后，`uvm2k` 失败时：
+
+```text
+freeproc(np)
+  → proc_freepagetable(np->pagetable, np->sz)   sz = 3 页
+  → uvmfree(np->pagetable, 3*PGSIZE)
+  → uvmunmap(np->pagetable, 0, 3, 1)
+        unmap np->pagetable 里 va0/va1/va2 -> A/B/C
+        kfree A、B、C
+  → freewalk(np->pagetable)  释放子进程用户页表的页表页
+  → proc_freekernelpagetable(np->kernel_pagetable) 释放内核页表的页表页（镜像 PTE 是叶子，不释放物理页）
+  → kfree 内核栈物理页、trapframe 等
+```
+
+### 5. 一句话
+
+> **`uvmcopy` 成功后，子进程用户页表已经给 `va0/va1/va2` 分配了物理页 A/B/C；如果后面的 `uvm2k` 失败，它自己的清理只能清掉内核页表里的镜像 PTE（`do_free=0`，不能动 A/B/C），A/B/C 和子进程用户页表映射必须由 `freeproc(np)` 按 `np->sz` 去 unmap 并 `kfree`。所以 `np->sz = p->sz` 必须在 `uvm2k` 之前，否则 `np->sz==0` 时 `uvmfree` 跳过 `uvmunmap`，A/B/C 泄漏。**
+
+
+
+<a id="sec-exp-err-2"></a>
+## 3.14 错误 2：panic("remap") —— 重复映射已有 VA
+
+### 在哪里出现
+
+`kernel/vm.c` 的 `mappages()`：
+
+```c
+*pte = walk(pagetable, a, 1);
+if(*pte & PTE_V)
+  panic("remap");
+```
+
+含义：**往某张页表写 `va -> pa` 时，那个 `va` 的叶子 PTE 已经有有效映射（PTE_V=1）**。`mappages()` 只适合建全新映射，不适合往已有映射上覆盖。
+
+### 这次实验里常见的三个触发点
+
+1. **`uvm2k` 从 0 全量映射**
+   - 例如 `growproc()` 增长时调用 `uvm2k(..., newsz)` 从 `va=0` 开始重扫
+   - `[0, oldsz)` 已经在 `p->kernel_pagetable` 里映射过
+   - 第二次 `mappages` 发现 PTE_V=1 → `panic("remap")`
+   - 正确做法：`uvm2k(user, kernel, oldsz, newsz)` 只处理 `[oldsz, newsz)`
+
+2. **`exec()` 新映像覆盖旧映像**
+   - exec 复用同一个 `p->kernel_pagetable`
+   - 里面还留着旧程序 `[0, oldsz)` 的用户镜像
+   - 新映像镜像到相同 VA 时与旧 PTE 重叠 → `panic("remap")`
+   - 正确做法：写新镜像时直接改叶子 PTE（允许覆盖），并在 `oldsz > sz` 时清掉旧尾部 `[PGROUNDUP(sz), PGROUNDUP(oldsz))`
+
+3. **用户地址增长到 `CLINT = 0x02000000`**
+   - 内核页表本来就在低地址恒等映射了设备：`CLINT`、`PLIC` 等
+   - `sbrkmuch` 把用户堆增长到 100MB，会经过 `0x02000000`
+   - 若 `uvm2k` 用 `mappages` 写这个 VA，会发现 CLINT 已有 PTE → `panic("remap")`
+   - 正确做法：`uvm2k` 不调用 `mappages`，而用 `walk` 找到/分配叶子 PTE 后直接赋值：
+
+```c
+if(walk(kernel_table, va, 1) == 0)
+  return -1;
+
+src = walk(user_table, va, 0);
+dst = walk(kernel_table, va, 0);
+*dst = (*src) & ~PTE_U;   // 同 VA、同 PA，仅清 PTE_U；可覆盖 CLINT 的旧映射
+```
+
+- `CLINT` 映射只在 M 模式按物理地址使用，S 模式页表里覆盖它不影响 xv6 运行
+- 高地址 `PLIC = 0x0C000000` 起是 S 模式中断处理要用的设备映射，不能覆盖
+- 因此用 `if(PGROUNDUP(newsz) >= PLIC) return -1;` 限制用户进程大小
+
+### 修复要点
+
+```c
+// uvm2k(user_table, kernel_table, oldsz, newsz)
+if(newsz < oldsz){
+  // 缩小：只删内核页表镜像 PTE，do_free=0
+  if(PGROUNDUP(newsz) < PGROUNDUP(oldsz))
+    uvmunmap(kernel_table, PGROUNDUP(newsz),
+             (PGROUNDUP(oldsz)-PGROUNDUP(newsz))/PGSIZE, 0);
+  return 0;
+}
+
+if(PGROUNDUP(newsz) >= PLIC)
+  return -1;
+
+// 先预分配所有需要的中间页表页，失败不改旧 PTE
+for(va = PGROUNDUP(oldsz); va < newsz; va += PGSIZE)
+  if(walk(kernel_table, va, 1) == 0)
+    return -1;
+
+// 再直接写叶子 PTE：同一 VA、同一 PA、清 PTE_U
+for(va = PGROUNDUP(oldsz); va < newsz; va += PGSIZE){
+  src = walk(user_table, va, 0);
+  dst = walk(kernel_table, va, 0);
+  *dst = (*src) & ~PTE_U;
+}
+```
+
+### 一句话
+
+> **`panic("remap")` 表示目标 VA 在该页表中已经有有效 PTE；`uvm2k` 镜像用户映射时只应处理新增/变化的 VA 范围，并且用 `walk` 直接写叶子 PTE（清 `PTE_U`、允许覆盖低地址 CLINT），不要对可能已映射的 VA 调用要求“全新映射”的 `mappages()`。**
+---
+
+# 第四部分：代码解读
+
+<a id="sec-code-exec"></a>
+## 3.15 exec 函数解读
+
+### 1. 函数作用
+
+```c
+int exec(char *path, char **argv)
+```
+
+`exec` **不创建新进程**，而是：
+
+> 打开 `path` 指向的 ELF 文件，在当前进程里新建用户页表，按 ELF 加载代码/数据，建立用户栈和 `argv`，全部成功后再把当前进程切换到新映像；失败则保持旧映像不变，返回 `-1`。
+
+### 2. 局部变量
+
+```c
+char *s, *last;
+int i, off;
+uint64 argc, sz = 0, sp, ustack[MAXARG+1], stackbase;
+struct elfhdr elf;
+struct inode *ip;
+struct proghdr ph;
+pagetable_t pagetable = 0, oldpagetable;
+struct proc *p = myproc();
+```
+
+- `path`：程序路径字符串
+- `argv`：内核里拿到的参数指针数组（来自 `sys_exec`）
+- `argc`：参数个数
+- `sz`：新用户地址空间当前大小，从 0 开始增长
+- `pagetable`：**新用户页表**，最后提交为 `p->pagetable`
+- `oldpagetable`：旧用户页表，提交成功后释放
+- `elf`：ELF 文件头
+- `ph`：单个 ELF 程序段头
+- `ustack[]`：内核栈上的局部数组，保存各参数字符串在用户栈里的地址
+- `sp`：用户栈顶/栈指针
+- `stackbase`：用户栈页的最低合法地址
+
+### 3. 打开文件并检查 ELF 头
+
+```c
+begin_op();
+
+if((ip = namei(path)) == 0){
+  end_op();
+  return -1;
+}
+ilock(ip);
+
+// Check ELF header
+if(readi(ip, 0, (uint64)&elf, 0, sizeof(elf)) != sizeof(elf))
+  goto bad;
+if(elf.magic != ELF_MAGIC)
+  goto bad;
+```
+
+- `begin_op()`：开启文件系统日志事务
+- `namei(path)`：路径解析得到 `struct inode *ip`
+- `ilock(ip)`：锁住 inode
+- `readi(...)` 从文件偏移 0 读 `struct elfhdr` 到内核变量 `elf`
+- 检查 ELF 魔数，不是 ELF 就失败
+
+### 4. 新建用户页表
+
+```c
+if((pagetable = proc_pagetable(p)) == 0)
+  goto bad;
+```
+
+`proc_pagetable(p)` 创建一张**新的用户页表**：
+
+```text
+uvmcreate()              分配页表根页
+mappages(TRAMPOLINE)     → trampoline 物理页
+mappages(TRAPFRAME)      → p->trapframe 物理页
+```
+
+此时：
+
+- 新表只存在局部变量 `pagetable`
+- `p->pagetable` 还是旧表，旧进程仍完好
+- 后面所有加载都操作这个新的 `pagetable`
+
+### 5. 遍历 ELF 程序头，加载段
+
+```c
+for(i=0, off=elf.phoff; i<elf.phnum; i++, off+=sizeof(ph)){
+  if(readi(ip, 0, (uint64)&ph, off, sizeof(ph)) != sizeof(ph))
+    goto bad;
+  if(ph.type != ELF_PROG_LOAD)
+    continue;
+  if(ph.memsz < ph.filesz)
+    goto bad;
+  if(ph.vaddr + ph.memsz < ph.vaddr)
+    goto bad;
+  uint64 sz1;
+  if((sz1 = uvmalloc(pagetable, sz, ph.vaddr + ph.memsz)) == 0)
+    goto bad;
+  sz = sz1;
+  if(ph.vaddr % PGSIZE != 0)
+    goto bad;
+  if(loadseg(pagetable, ph.vaddr, ip, ph.off, ph.filesz) < 0)
+    goto bad;
+}
+```
+
+**程序段头 `ph`**：每个 `ph` 描述要加载的一段：
+
+- `ph.type == ELF_PROG_LOAD` 才是内存段
+- `ph.vaddr`：目标用户虚拟地址
+- `ph.off`：文件内偏移
+- `ph.filesz`：文件里实际字节数
+- `ph.memsz`：内存里需要的大小
+
+检查：
+
+- `memsz < filesz` 非法
+- `vaddr + memsz` 溢出非法
+- 新段大小由 `uvmalloc` 映射进**新用户页表** `pagetable`
+
+`uvmalloc(pagetable, sz, newsz)` 做：
+
+```text
+从 sz 开始按页循环到 newsz
+  kalloc() 分配一页物理页
+  memset 0
+  mappages(pagetable, va, PGSIZE, pa, PTE_W|PTE_X|PTE_R|PTE_U)
+返回 newsz
+```
+
+`loadseg` 逐页：
+
+```c
+pa = walkaddr(pagetable, va + i);   // 在局部新用户页表里查该页物理地址
+readi(ip, 0, (uint64)pa, offset + i, n); // 把文件内容读到物理页
+```
+
+- `ph.filesz` 的内容从文件读入
+- 多出的 `ph.memsz - ph.filesz` 因为在 `uvmalloc()` 里已经清零，所以是 0（BSS/未初始化全局变量）
+- 仍然只操作局部 `pagetable`，不碰旧 `p->pagetable`
+
+### 6. 关闭文件和事务
+
+```c
+iunlockput(ip);
+end_op();
+ip = 0;
+```
+
+之后不再需要 inode，解锁、结束日志事务，并把 `ip` 置 0，`bad` 路径据此判断是否需要 `iunlockput`。
+
+### 7. 分配用户栈：两页，低页 guard，高页栈
+
+```c
+p = myproc();
+uint64 oldsz = p->sz;
+
+sz = PGROUNDUP(sz);
+uint64 sz1;
+if((sz1 = uvmalloc(pagetable, sz, sz + 2*PGSIZE)) == 0)
+  goto bad;
+sz = sz1;
+uvmclear(pagetable, sz-2*PGSIZE);
+sp = sz;
+stackbase = sp - PGSIZE;
+```
+
+- `oldsz = p->sz`：旧进程内存大小，提交后释放旧页表要用
+- `sz = PGROUNDUP(sz)`：程序段结束地址向上取整到页
+- `uvmalloc(..., sz, sz + 2*PGSIZE)`：连续分配两页
+  - 低页：用户栈 guard
+  - 高页：用户栈
+- `uvmclear(pagetable, sz - 2*PGSIZE)`：
+  ```c
+  *pte &= ~PTE_U;
+  ```
+  只清低页的 `PTE_U`，`PTE_V` 仍为 1；用户访问触发 page fault
+- `sp = sz`：栈顶
+- `stackbase = sp - PGSIZE`：栈页底部
+
+### 8. 把参数字符串压入用户栈
+
+```c
+for(argc = 0; argv[argc]; argc++) {
+  if(argc >= MAXARG)
+    goto bad;
+  sp -= strlen(argv[argc]) + 1;
+  sp -= sp % 16; // riscv sp must be 16-byte aligned
+  if(sp < stackbase)
+    goto bad;
+  if(copyout(pagetable, sp, argv[argc], strlen(argv[argc]) + 1) < 0)
+    goto bad;
+  ustack[argc] = sp;
+}
+ustack[argc] = 0;
+```
+
+逐个字符串：
+
+1. `sp` 向下移动 `strlen + 1`
+2. `sp` 对齐到 16 字节
+3. 不能低于 `stackbase`
+4. `copyout(pagetable, sp, argv[argc], ...)`：
+   - 注意 `copyout` 传入的是**新用户页表 `pagetable`**
+   - 它内部用 `walkaddr(pagetable, dstva)` 查新表物理页，再 `memmove` 字符串
+5. `ustack[argc] = sp` 记录用户栈中该字符串地址
+6. `ustack[argc] = 0` 终止指针
+
+### 9. 压入 `argv` 指针数组
+
+```c
+// push the array of argv[] pointers.
+sp -= (argc+1) * sizeof(uint64);
+sp -= sp % 16;
+if(sp < stackbase)
+  goto bad;
+if(copyout(pagetable, sp, (char *)ustack, (argc+1)*sizeof(uint64)) < 0)
+  goto bad;
+
+// arguments to user main(argc, argv)
+// argc is returned via the system call return
+// value, which goes in a0.
+p->trapframe->a1 = sp;
+```
+
+- `ustack` 是内核栈上的局部数组，里面存的是刚才各字符串的用户栈地址
+- 把 `ustack`（`argc+1` 个 `uint64`）复制到用户栈的新 `sp`
+- `p->trapframe->a1 = sp`：返回用户态时 `a1` 寄存器就是 `argv`
+- 返回值 `argc` 将来会放在用户 `a0` 寄存器
+
+用户 `main` 收到：
+
+```text
+a0 = argc
+a1 = argv（指向用户栈上的指针数组）
+```
+
+### 10. 保存进程名
+
+```c
+for(last=s=path; *s; s++)
+  if(*s == '/')
+    last = s+1;
+safestrcpy(p->name, last, sizeof(p->name));
+```
+
+取路径最后一段作为 `p->name`，例如 `/bin/sh` → `"sh"`。
+
+### 11. 提交新映像
+
+```c
+// Commit to the user image.
+oldpagetable = p->pagetable;
+p->pagetable = pagetable;
+p->sz = sz;
+p->trapframe->epc = elf.entry;
+p->trapframe->sp = sp;
+proc_freepagetable(oldpagetable, oldsz);
+
+if(p->pid==1) vmprint(p->pagetable, 1);
+return argc;
+```
+
+到这一步所有可能失败的准备工作都做完了，才一次性切换：
+
+- 保存 `oldpagetable` 旧用户页表
+- `p->pagetable = pagetable` 换新用户页表
+- `p->sz = sz` 新进程内存大小
+- `trapframe->epc = elf.entry` 回到用户态入口
+- `trapframe->sp = sp` 用户栈指针
+- `trapframe->a1` 已经在上面设成 `argv`
+- `proc_freepagetable(oldpagetable, oldsz)` 释放旧用户内存和旧页表
+- `pid == 1` 时调用 `vmprint(p->pagetable, 1)` 输出第一个进程页表供 Lab 3 测试
+- 返回 `argc`（系统调用返回值会放到用户 `a0`）
+
+### 12. 失败路径 `bad`
+
+```c
+bad:
+  if(pagetable)
+    proc_freepagetable(pagetable, sz);
+  if(ip){
+    iunlockput(ip);
+    end_op();
+  }
+  return -1;
+```
+
+失败时：
+
+- 只释放**新创建的用户页表**和已经加载进去的新用户内存（`sz` 记录已映射大小）
+- 解开/结束可能仍然持有的 inode 和事务
+- 返回 `-1`
+- `p->pagetable`、`p->sz`、旧进程映像都没变，旧进程还能继续运行
+
+### 13. `loadseg` 单独看
+
+```c
+static int
+loadseg(pagetable_t pagetable, uint64 va, struct inode *ip, uint offset, uint sz)
+{
+  uint i, n;
+  uint64 pa;
+
+  if((va % PGSIZE) != 0)
+    panic("loadseg: va must be page aligned");
+
+  for(i = 0; i < sz; i += PGSIZE){
+    pa = walkaddr(pagetable, va + i);
+    if(pa == 0)
+      panic("loadseg: address should exist");
+    n = (sz - i < PGSIZE) ? sz - i : PGSIZE;
+    if(readi(ip, 0, (uint64)pa, offset+i, n) != n)
+      return -1;
+  }
+  return 0;
+}
+```
+
+作用：把 inode 文件偏移 `offset` 开始的 `sz` 字节读到用户页表 `pagetable` 里虚拟地址 `va` 对应的物理页。
+
+- 它用 `walkaddr(pagetable, va+i)` 在**新的用户页表**里查物理页
+- 传的 `pagetable` 是局部新表，不是当前 `p->pagetable`
+- `readi(ip, user_dst=0, (uint64)pa, ...)` 里的 `pa` 是物理页；因为内核直接映射，可当内核地址写
+
+### 14. `exec` 与 Lab 3 第三部分的关系
+
+当前 `exec.c` 只维护了**用户页表**。第三部分还要求同步 `p->kernel_pagetable` 的用户映射，成功提交前需要：
+
+1. 清掉 `p->kernel_pagetable` 中旧用户映像 `[0, PGROUNDUP(oldsz))` 的镜像 PTE：
+   ```c
+   if(oldsz > 0)
+     uvmunmap(p->kernel_pagetable, 0, PGROUNDUP(oldsz)/PGSIZE, 0);
+   ```
+   `do_free=0`，物理页由旧用户页表释放
+
+2. 把新 `pagetable` 的 `[0, sz)` 镜像进 `p->kernel_pagetable`：
+   ```c
+   if(uvm2k(pagetable, p->kernel_pagetable, 0, sz) < 0)
+     goto bad;   // 注意失败恢复旧镜像的问题
+   ```
+
+只有同步后，`exec` 返回用户态后新映像的用户地址在 `copyin_new/copyinstr_new` 里才可见。现在代码里还没加这一段。
+
+### 15. 一句话总结
+
+```text
+exec(path, argv):
+  打开 ELF → 检查 ELF 头 → 建新用户页表
+  → 按 proghdr 映射 ELF 段并 loadseg 填内容（memsz-filesz 补 0）
+  → 分配 2 页：低页 guard（uvmclear）、高页用户栈
+  → 把 argv 字符串和指针数组压用户栈，设置 trapframe->a1
+  → 保存进程名
+  → 提交：换 p->pagetable / p->sz / epc / sp，释放旧用户页表
+  → pid==1 时 vmprint，返回 argc
+失败 → 释放新用户页表，保留旧进程映像，返回 -1
+```
+
+第三部分还要在提交阶段补：**清旧用户映射在内核页表里的镜像，并把新用户映射清 `PTE_U` 后镜像进 `p->kernel_pagetable`。**

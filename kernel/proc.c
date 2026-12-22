@@ -155,7 +155,7 @@ freeproc(struct proc *p)
     pte_t *pte = walk(p->kernel_pagetable, p->kstack, 0);
     if(pte && (*pte & PTE_V))
       kfree((void*)PTE2PA(*pte));
-    proc_freekernelpagetable(p->kernel_pagetable);
+    freewalk_kernel(p->kernel_pagetable);
   }
   p->kernel_pagetable = 0;
   p->pagetable = 0;
@@ -212,11 +212,6 @@ proc_freepagetable(pagetable_t pagetable, uint64 sz)
   uvmfree(pagetable, sz);
 }
 
-void proc_freekernelpagetable(pagetable_t pagetable)
-{
-  freewalk_kernel(pagetable);
-}
-
 // a user program that calls exec("/init")
 // od -t xC initcode
 uchar initcode[] = {
@@ -242,6 +237,8 @@ userinit(void)
   // and data into it.
   uvminit(p->pagetable, initcode, sizeof(initcode));
   p->sz = PGSIZE;
+  if(uvm2k(p->pagetable, p->kernel_pagetable, 0, p->sz) < 0)
+    panic("userinit");
 
   // prepare for the very first "return" from kernel to user.
   p->trapframe->epc = 0;      // user program counter
@@ -257,21 +254,39 @@ userinit(void)
 
 // Grow or shrink user memory by n bytes.
 // Return 0 on success, -1 on failure.
+// sbrk
 int
 growproc(int n)
 {
-  uint sz;
+  uint64 oldsz, newsz;
   struct proc *p = myproc();
 
-  sz = p->sz;
+  oldsz = p->sz;
+
   if(n > 0){
-    if((sz = uvmalloc(p->pagetable, sz, sz + n)) == 0) {
+    newsz = uvmalloc(p->pagetable, oldsz, oldsz + n);
+    if(newsz == 0)
+      return -1;
+
+    if(uvm2k(p->pagetable, p->kernel_pagetable, oldsz, newsz) < 0){
+      // 撤销用户页表刚分配的新页
+      uvmdealloc(p->pagetable, newsz, oldsz);
       return -1;
     }
+
+    p->sz = newsz;
   } else if(n < 0){
-    sz = uvmdealloc(p->pagetable, sz, sz + n);
+    newsz = oldsz + n;
+    if(newsz >= oldsz)   // 下溢，当作无变化
+      return 0;
+
+    // 先删内核页表镜像（do_free=0），再释放用户物理页（do_free=1）
+    uvm2k_unmap(p->kernel_pagetable, oldsz, newsz);
+
+    newsz = uvmdealloc(p->pagetable, oldsz, newsz);
+    p->sz = newsz;
   }
-  p->sz = sz;
+
   return 0;
 }
 
@@ -295,7 +310,15 @@ fork(void)
     release(&np->lock);
     return -1;
   }
+
+
   np->sz = p->sz;
+  // Copy user memory from child's userpagetable to kernel_pagetable
+  if(uvm2k(np->pagetable, np->kernel_pagetable, 0, np->sz) < 0){
+    freeproc(np);
+    release(&np->lock);
+    return -1;
+  }
 
   np->parent = p;
 

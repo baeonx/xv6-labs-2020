@@ -1,0 +1,210 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1400" viewBox="0 0 1400 1400">
+  <defs>
+    <style>
+      .title { font: 700 29px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 15px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #64748b; }
+      .panel-title { font: 700 20px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #0f172a; }
+      .box-title { font: 700 15px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #0f172a; }
+      .box-text { font: 400 13px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #334155; }
+      .mono { font: 500 13px 'DejaVu Sans Mono', 'Courier New', monospace; fill: #334155; }
+      .note { font: 400 13px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #475569; }
+      .label { font: 700 14px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #0f766e; }
+      .warn { font: 700 14px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #b45309; }
+      .small { font: 400 12px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #64748b; }
+      .addr { font: 500 13px 'DejaVu Sans Mono', 'Courier New', monospace; fill: #334155; }
+      .addr-muted { font: 400 12px 'DejaVu Sans Mono', 'Courier New', monospace; fill: #64748b; }
+      .gap-title { font: 700 13px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #64748b; }
+      .mirror-tag { font: 700 12px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #0f766e; }
+    </style>
+    <pattern id="hatch" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="10" stroke="#cbd5e1" stroke-width="3"/>
+    </pattern>
+    <marker id="tealArrow" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto">
+      <path d="M 0 8 L 5 0 L 10 8" fill="none" stroke="#0f766e" stroke-width="2"/>
+    </marker>
+  </defs>
+
+  <rect width="1400" height="1400" fill="#fbfcfe"/>
+  <text x="55" y="42" class="title">把用户虚拟空间的映射搬到内核虚拟空间（copyin 简化方案）</text>
+  <text x="55" y="70" class="subtitle">左：用户页表 p-&gt;pagetable（U 模式 satp） · 右：每进程内核页表 p-&gt;kernel_pagetable（S 模式 satp） · 高地址在上、低地址在下</text>
+
+  <!-- Panels -->
+  <rect x="50" y="100" width="520" height="1130" rx="14" fill="#ffffff" stroke="#93c5fd" stroke-width="1.5"/>
+  <rect x="850" y="100" width="520" height="1130" rx="14" fill="#ffffff" stroke="#fdba74" stroke-width="1.5"/>
+  <text x="75" y="130" class="panel-title">用户虚拟空间（p-&gt;pagetable）</text>
+  <text x="875" y="130" class="panel-title">内核虚拟空间（p-&gt;kernel_pagetable）</text>
+
+  <!-- MAXVA boundary both -->
+  <text x="540" y="158" text-anchor="end" class="addr">0x4000000000</text>
+  <text x="1340" y="158" text-anchor="end" class="addr">0x4000000000</text>
+  <line x1="70" y1="164" x2="550" y2="164" stroke="#94a3b8" stroke-dasharray="5 5"/>
+  <line x1="870" y1="164" x2="1340" y2="164" stroke="#94a3b8" stroke-dasharray="5 5"/>
+
+  <!-- TRAMPOLINE left -->
+  <text x="540" y="180" text-anchor="end" class="addr-muted">0x3FFFFFF000</text>
+  <rect x="70" y="170" width="480" height="42" rx="7" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="86" y="190" class="box-title">TRAMPOLINE</text>
+  <text x="210" y="190" class="box-text">→ trampoline PA · R|X</text>
+  <text x="86" y="206" class="small">va != pa（间接映射）</text>
+
+  <!-- TRAMPOLINE right -->
+  <text x="1330" y="180" text-anchor="end" class="addr-muted">0x3FFFFFF000</text>
+  <rect x="870" y="170" width="470" height="42" rx="7" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="886" y="190" class="box-title">TRAMPOLINE（已有）</text>
+  <text x="1035" y="190" class="box-text">→ trampoline PA · R|X</text>
+  <text x="886" y="206" class="small">va != pa（间接映射）</text>
+
+  <!-- TRAPFRAME left -->
+  <rect x="70" y="220" width="480" height="42" rx="7" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="86" y="240" class="box-title">TRAPFRAME</text>
+  <text x="230" y="240" class="box-text">→ p-&gt;trapframe · R|W，无 U</text>
+  <text x="86" y="256" class="small">仅用户页表映射 · 0x3FFFFFE000</text>
+  <text x="870" y="245" class="note">（内核页表不映射 TRAPFRAME）</text>
+
+  <!-- Right KSTACK -->
+  <rect x="870" y="262" width="470" height="42" rx="7" fill="#dcfce7" stroke="#16a34a" stroke-width="1.5"/>
+  <text x="886" y="282" class="box-title">KSTACK(p) + guard（高地址）</text>
+  <text x="886" y="298" class="small">va != pa：kalloc 内核栈物理页；下面一页不映射</text>
+
+  <!-- Left huge gap -->
+  <rect x="70" y="274" width="480" height="650" rx="10" fill="url(#hatch)" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="8 6"/>
+  <text x="310" y="575" text-anchor="middle" class="gap-title">未映射空洞：p-&gt;sz 到 TRAPFRAME 之间</text>
+  <text x="310" y="603" text-anchor="middle" class="small">用户 VA 只在低地址 [0, p-&gt;sz) 与顶部两页有映射</text>
+  <line x1="70" y1="286" x2="550" y2="286" stroke="#cbd5e1" stroke-width="3"/>
+
+  <!-- Right big gap high (~0x3FFFF... to PHYSTOP) -->
+  <rect x="870" y="314" width="470" height="72" rx="8" fill="url(#hatch)" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="8 6"/>
+  <text x="1105" y="347" text-anchor="middle" class="gap-title">未映射：高地址区 ~ PHYSTOP</text>
+  <text x="1105" y="369" text-anchor="middle" class="small">巨大空洞（示意图压缩）</text>
+
+  <!-- Right RAM direct map -->
+  <text x="1330" y="404" text-anchor="end" class="addr">0x88000000</text>
+  <text x="885" y="404" class="label" fill="#b45309">PHYSTOP</text>
+  <line x1="870" y1="410" x2="1340" y2="410" stroke="#94a3b8" stroke-dasharray="5 5"/>
+
+  <rect x="870" y="418" width="470" height="66" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="886" y="440" class="box-title">内核数据 + 空闲物理 RAM</text>
+  <text x="886" y="460" class="box-text">etext .. 0x87FFFFFF · va == pa · R|W</text>
+  <text x="886" y="476" class="small">kalloc() 分配的全部物理页在这里</text>
+
+  <rect x="870" y="492" width="470" height="48" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="886" y="512" class="box-title">内核代码段</text>
+  <text x="996" y="512" class="box-text">KERNBASE .. etext · va == pa · R|X</text>
+
+  <text x="1330" y="560" text-anchor="end" class="addr">0x80000000</text>
+  <text x="885" y="560" class="label" fill="#b45309">KERNBASE</text>
+  <line x1="870" y1="566" x2="1340" y2="566" stroke="#94a3b8" stroke-dasharray="5 5"/>
+
+  <!-- Right gap -->
+  <rect x="870" y="574" width="470" height="38" rx="8" fill="url(#hatch)" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="8 6"/>
+  <text x="1105" y="598" text-anchor="middle" class="gap-title">未映射（设备区 ~ KERNBASE）</text>
+
+  <!-- Right devices -->
+  <rect x="870" y="622" width="470" height="38" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="886" y="646" class="box-title">VIRTIO0</text>
+  <text x="990" y="646" class="box-text">0x10001000 · va == pa · R|W · MMIO</text>
+
+  <rect x="870" y="666" width="470" height="38" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="886" y="690" class="box-title">UART0</text>
+  <text x="990" y="690" class="box-text">0x10000000 · va == pa · R|W · MMIO</text>
+
+  <rect x="870" y="710" width="470" height="42" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="886" y="728" class="box-title">PLIC</text>
+  <text x="990" y="728" class="box-text">0x0C000000 .. 0x0FFFFFFF · va == pa · MMIO</text>
+  <text x="886" y="746" class="warn">用户 p-&gt;sz 上限：必须小于 0x0C000000</text>
+
+  <rect x="870" y="758" width="470" height="30" rx="6" fill="url(#hatch)" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="7 5"/>
+  <text x="1105" y="778" text-anchor="middle" class="gap-title">未映射：PLIC 与 CLINT 之间</text>
+
+  <rect x="870" y="794" width="470" height="38" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.5"/>
+  <text x="886" y="818" class="box-title">CLINT</text>
+  <text x="990" y="818" class="box-text">0x02000000 .. 0x0200FFFF · va == pa · MMIO</text>
+
+  <rect x="870" y="838" width="470" height="66" rx="8" fill="url(#hatch)" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="8 6"/>
+  <text x="1105" y="862" text-anchor="middle" class="gap-title">尚未映射空间：用户 [0, p-&gt;sz) 向上增长</text>
+  <text x="1105" y="884" text-anchor="middle" class="small">p-&gt;sz 若越过 CLINT/PLIC 会与上方的设备直接映射撞 VA</text>
+
+  <!-- Right p->sz boundary -->
+  <text x="885" y="928" class="label">p-&gt;sz（镜像范围上界）</text>
+  <line x1="870" y1="934" x2="1340" y2="934" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4"/>
+
+  <!-- Low mapped blocks: left and right aligned; draw right first then left maybe -->
+  <!-- Heap -->
+  <rect x="870" y="942" width="470" height="56" rx="7" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="886" y="962" class="box-title">heap（镜像）</text>
+  <text x="1030" y="962" class="box-text">同 VA -&gt; 同用户 PA · PTE_U=0</text>
+  <text x="886" y="982" class="mirror-tag">← 从左侧复制 PTE</text>
+
+  <rect x="70" y="942" width="480" height="56" rx="7" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="86" y="962" class="box-title">heap（sbrk 向上增长）</text>
+  <text x="86" y="982" class="box-text">PTE_U=1 · R|W|X；exec 后初始为 0</text>
+
+  <!-- User stack -->
+  <rect x="870" y="1005" width="470" height="46" rx="7" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="886" y="1024" class="box-title">用户栈（镜像）</text>
+  <text x="1030" y="1024" class="box-text">同 VA -&gt; 同用户 PA · PTE_U=0</text>
+  <text x="886" y="1042" class="mirror-tag">← 从左侧复制 PTE</text>
+
+  <rect x="70" y="1005" width="480" height="46" rx="7" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="86" y="1024" class="box-title">用户栈（1 页）</text>
+  <text x="230" y="1024" class="box-text">PTE_U=1；sp 从栈顶向下增长</text>
+  <text x="86" y="1042" class="small">exec() 在程序末尾分配 2 页：下 guard，上栈</text>
+
+  <!-- Guard -->
+  <rect x="870" y="1059" width="470" height="38" rx="7" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="886" y="1079" class="box-title">用户栈 guard（镜像）</text>
+  <text x="1090" y="1079" class="box-text">PTE_V=1、PTE_U=0</text>
+
+  <rect x="70" y="1059" width="480" height="38" rx="7" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="86" y="1079" class="box-title">用户栈 guard</text>
+  <text x="240" y="1079" class="box-text">uvmclear 清 PTE_U：V=1、U=0</text>
+
+  <!-- data -->
+  <rect x="870" y="1105" width="470" height="42" rx="7" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="886" y="1125" class="box-title">data / bss（镜像）</text>
+  <text x="1090" y="1125" class="box-text">同 VA -&gt; 同用户 PA · PTE_U=0</text>
+
+  <rect x="70" y="1105" width="480" height="42" rx="7" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="86" y="1125" class="box-title">data / bss</text>
+  <text x="240" y="1125" class="box-text">ELF 数据段 · PTE_U=1 · R|W|X</text>
+
+  <!-- text -->
+  <rect x="870" y="1155" width="470" height="42" rx="7" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="886" y="1175" class="box-title">text（镜像）</text>
+  <text x="1090" y="1175" class="box-text">同 VA -&gt; 同用户 PA · PTE_U=0</text>
+
+  <rect x="70" y="1155" width="480" height="42" rx="7" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="86" y="1175" class="box-title">text（从 0 开始）</text>
+  <text x="260" y="1175" class="box-text">ELF 代码段 · PTE_U=1 · R|W|X</text>
+
+  <!-- 0 boundary -->
+  <text x="530" y="1218" text-anchor="end" class="addr">0x00000000</text>
+  <text x="1330" y="1218" text-anchor="end" class="addr">0x00000000</text>
+  <line x1="70" y1="1224" x2="550" y2="1224" stroke="#94a3b8" stroke-dasharray="5 5"/>
+  <line x1="870" y1="1224" x2="1340" y2="1224" stroke="#94a3b8" stroke-dasharray="5 5"/>
+
+  <!-- Arrows showing PTE mirror from left low region to right low region -->
+  <path d="M 550 970 L 870 970" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#tealArrow)"/>
+  <path d="M 550 1028 L 870 1028" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#tealArrow)"/>
+  <path d="M 550 1078 L 870 1078" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#tealArrow)"/>
+  <path d="M 550 1126 L 870 1126" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#tealArrow)"/>
+  <path d="M 550 1176 L 870 1176" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#tealArrow)"/>
+
+  <!-- Center explanation box for mirror -->
+  <rect x="586" y="760" width="248" height="130" rx="10" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.5"/>
+  <text x="710" y="786" text-anchor="middle" class="label">第三部分：复制叶子 PTE</text>
+  <text x="710" y="810" text-anchor="middle" class="box-text">同一 VA -&gt; 同一用户 PA</text>
+  <text x="710" y="832" text-anchor="middle" class="box-text">flags &amp; ~PTE_U（清 PTE_U）</text>
+  <text x="710" y="854" text-anchor="middle" class="box-text">不复制物理页内容</text>
+  <text x="710" y="876" text-anchor="middle" class="small">范围 [0, p-&gt;sz)；两侧共享同一物理页</text>
+
+  <!-- center note for TRAMPOLINE already both -->
+  <text x="710" y="190" text-anchor="middle" class="small">两侧原本都映射 TRAMPOLINE</text>
+
+  <!-- Footer -->
+  <rect x="50" y="1248" width="1320" height="112" rx="10" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="74" y="1278" class="box-title">这张图在说什么？</text>
+  <text x="74" y="1306" class="box-text">① 左栏用户页表只画用户自己的 [0, p-&gt;sz) 与 TRAMPOLINE/TRAPFRAME；右栏内核页表原本有内核 RAM、设备 MMIO、KSTACK、TRAMPOLINE。</text>
+  <text x="74" y="1332" class="box-text">② 第三部分把左侧低地址用户叶子 PTE 复制到右侧同一 VA（清 PTE_U），于是内核态也能直接访问用户 VA，由硬件 MMU + TLB 翻译。</text>
+  <text x="74" y="1356" class="warn">③ 用户 [0, p-&gt;sz) 向上长若碰到右侧 CLINT 0x02000000 / PLIC 0x0C000000 等设备映射就会撞 VA；因此实验限制 p-&gt;sz &lt; PLIC。</text>
+</svg>

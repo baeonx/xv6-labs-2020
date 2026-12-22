@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="620" viewBox="0 0 1400 620">
+  <defs>
+    <style>
+      .title { font: 700 27px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 14px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #64748b; }
+      .box-title { font: 700 16px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #0f172a; }
+      .box-text { font: 400 14px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #334155; }
+      .mono { font: 500 13px 'DejaVu Sans Mono', 'Courier New', monospace; fill: #334155; }
+      .note { font: 400 13px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #475569; }
+      .big-red { font: 700 16px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #b91c1c; }
+      .big-green { font: 700 16px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #15803d; }
+    </style>
+    <marker id="arr" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto">
+      <path d="M 0 8 L 5 0 L 10 8" fill="none" stroke="#64748b" stroke-width="2"/>
+    </marker>
+    <marker id="arrRed" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto">
+      <path d="M 0 8 L 5 0 L 10 8" fill="none" stroke="#b91c1c" stroke-width="2"/>
+    </marker>
+    <marker id="arrGreen" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto">
+      <path d="M 0 8 L 5 0 L 10 8" fill="none" stroke="#15803d" stroke-width="2"/>
+    </marker>
+  </defs>
+
+  <rect width="1400" height="620" fill="#fbfcfe"/>
+  <text x="50" y="42" class="title">fork 失败路径：uvm2k 失败导致子进程用户页泄漏</text>
+  <text x="50" y="70" class="subtitle">改成“先把 np-&gt;sz 设置好，再调用 uvm2k”，freeproc 才能按大小释放用户物理页</text>
+
+  <!-- Top flow -->
+  <rect x="50" y="105" width="300" height="96" rx="10" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="68" y="130" class="box-title">① uvmcopy 成功</text>
+  <text x="68" y="154" class="box-text">np-&gt;pagetable 有子进程新页 A/B/C</text>
+  <text x="68" y="178" class="mono">np-&gt;sz 还是 0</text>
+
+  <path d="M 350 153 L 405 153" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="415" y="105" width="390" height="96" rx="10" fill="#fee2e2" stroke="#dc2626" stroke-width="1.5"/>
+  <text x="433" y="130" class="box-title">② uvm2k 失败</text>
+  <text x="433" y="154" class="box-text">只清内核页表镜像 PTE：</text>
+  <text x="433" y="178" class="mono">uvmunmap(kernel_table, 0, i, 0)</text>
+  <text x="660" y="178" class="box-text">do_free=0</text>
+
+  <path d="M 805 153 L 860 153" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="870" y="105" width="480" height="96" rx="10" fill="#e2e8f0" stroke="#64748b" stroke-width="1.5"/>
+  <text x="888" y="130" class="box-title">③ 失败调用 freeproc(np)</text>
+  <text x="888" y="154" class="mono">proc_freepagetable(np-&gt;pagetable, np-&gt;sz)</text>
+  <text x="888" y="178" class="note">np-&gt;sz 有没有提前赋值，决定 A/B/C 会不会漏</text>
+
+  <!-- Branches -->
+  <path d="M 1110 201 L 1110 238 L 385 238 L 385 270" fill="none" stroke="#b91c1c" stroke-width="2" marker-end="url(#arrRed)"/>
+  <text x="760" y="230" class="big-red">修改前：np-&gt;sz = 0</text>
+  <path d="M 1110 201 L 1110 238 L 1040 238 L 1040 270" fill="none" stroke="#15803d" stroke-width="2" marker-end="url(#arrGreen)"/>
+  <text x="1060" y="230" class="big-green">修改后：np-&gt;sz 已设置</text>
+
+  <!-- Bug box -->
+  <rect x="70" y="280" width="630" height="160" rx="12" fill="#fff1f2" stroke="#dc2626" stroke-width="1.8"/>
+  <text x="92" y="310" class="box-title">修改前（bug）</text>
+  <text x="92" y="338" class="mono">uvmfree(np-&gt;pagetable, 0): if(sz &gt; 0) uvmunmap(...) 被跳过</text>
+  <text x="92" y="364" class="box-text">只 freewalk 页表页；A / B / C 不 unmap、不 kfree</text>
+  <text x="92" y="404" class="big-red">结果：A / B / C 物理页泄漏（不在 freelist 中）</text>
+
+  <!-- Fix box -->
+  <rect x="740" y="280" width="590" height="160" rx="12" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.8"/>
+  <text x="762" y="310" class="box-title">修改后（fix）</text>
+  <text x="762" y="338" class="mono">np-&gt;sz = p-&gt;sz;   // 放到 uvm2k 之前</text>
+  <text x="762" y="364" class="box-text">freeproc → proc_freepagetable(np-&gt;pagetable, np-&gt;sz)</text>
+  <text x="762" y="388" class="box-text">→ uvmunmap(..., do_free=1) → kfree A/B/C → freewalk 页表页</text>
+  <text x="762" y="424" class="big-green">结果：A / B / C 正常归还 freelist</text>
+
+  <!-- Footer key -->
+  <rect x="50" y="475" width="1280" height="112" rx="10" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="72" y="504" class="box-title">关键点</text>
+  <text x="72" y="530" class="box-text">• uvm2k 的镜像 PTE 和用户页表共享同一叶子物理页 → uvm2k 失败清理只能 do_free=0，不能释放物理页</text>
+  <text x="72" y="554" class="box-text">• 用户物理页统一由 freeproc(np) 按 np-&gt;sz 释放；所以 np-&gt;sz 必须在可能失败的 uvm2k 之前赋值</text>
+  <text x="72" y="578" class="small">补充：原版 uvmcopy 失败自己 uvmunmap(..., do_free=1) 回滚，所以没有这个坑；加入 uvm2k 后才出现新的失败点。</text>
+</svg>

@@ -133,16 +133,6 @@ walkaddr(pagetable_t pagetable, uint64 va)
   return pa;
 }
 
-// add a mapping to the kernel page table.
-// only used when booting.
-// does not flush TLB or enable paging.
-void
-kvmmap(uint64 va, uint64 pa, uint64 sz, int perm)
-{
-  if(mappages(kernel_pagetable, va, sz, pa, perm) != 0)
-    panic("kvmmap");
-}
-
 void
 kvmmap_pt(pagetable_t pt,uint64 va, uint64 pa, uint64 sz, int perm)
 {
@@ -277,6 +267,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
       return 0;
     }
   }
+  
   return newsz;
 }
 
@@ -284,6 +275,7 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
 // newsz.  oldsz and newsz need not be page-aligned, nor does newsz
 // need to be less than oldsz.  oldsz can be larger than the actual
 // process size.  Returns the new process size.
+// 从 oldsz（当前大小）缩到 newsz（目标大小）
 uint64
 uvmdealloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz)
 {
@@ -379,6 +371,61 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   return -1;
 }
 
+// Remove mirrored user mappings for [newsz, oldsz) from a process's
+// kernel page table. Never frees leaf physical pages (do_free = 0).
+void
+uvm2k_unmap(pagetable_t kernel_table, uint64 oldsz, uint64 newsz)
+{
+  if(newsz >= oldsz)
+    return;
+
+  if(PGROUNDUP(newsz) < PGROUNDUP(oldsz)){
+    int npages = (PGROUNDUP(oldsz) - PGROUNDUP(newsz)) / PGSIZE;
+    uvmunmap(kernel_table, PGROUNDUP(newsz), npages, 0);
+  }
+}
+
+// Mirror user leaf PTEs for [oldsz, newsz) from user_table into
+// kernel_table: same VA/PA, PTE_U cleared. Returns 0 on success, -1 on OOM
+// or if the range reaches PLIC.
+int
+uvm2k(pagetable_t user_table, pagetable_t kernel_table,
+      uint64 oldsz, uint64 newsz)
+{
+  uint64 va, start;
+  pte_t *src, *dst;
+
+  if(newsz <= oldsz)
+    return 0;
+
+  // 用户进程大小不能碰到低地址设备直接映射
+  if(PGROUNDUP(newsz) >= PLIC)
+    return -1;
+
+  start = PGROUNDUP(oldsz);
+
+  // 先确保所需的中间页表页都已存在，避免写一半失败
+  for(va = start; va < newsz; va += PGSIZE){
+    if(walk(kernel_table, va, 1) == 0)
+      return -1;
+  }
+
+  // 写镜像 PTE：同一 VA、同一 PA，清 PTE_U
+  for(va = start; va < newsz; va += PGSIZE){
+    src = walk(user_table, va, 0);
+    if(src == 0 || (*src & PTE_V) == 0)
+      panic("uvm2k: page not present");
+
+    dst = walk(kernel_table, va, 0);
+    if(dst == 0)
+      panic("uvm2k: missing pte");
+
+    *dst = (*src) & ~PTE_U;
+  }
+
+  return 0;
+}
+
 // mark a PTE invalid for user access.
 // used by exec for the user stack guard page.
 void
@@ -423,23 +470,7 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 int
 copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 {
-  uint64 n, va0, pa0;
-
-  while(len > 0){
-    va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
-    n = PGSIZE - (srcva - va0);
-    if(n > len)
-      n = len;
-    memmove(dst, (void *)(pa0 + (srcva - va0)), n);
-
-    len -= n;
-    dst += n;
-    srcva = va0 + PGSIZE;
-  }
-  return 0;
+  return copyin_new(pagetable, dst, srcva, len);
 }
 
 // Copy a null-terminated string from user to kernel.
@@ -449,40 +480,7 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 int
 copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 {
-  uint64 n, va0, pa0;
-  int got_null = 0;
-
-  while(got_null == 0 && max > 0){
-    va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
-    n = PGSIZE - (srcva - va0);
-    if(n > max)
-      n = max;
-
-    char *p = (char *) (pa0 + (srcva - va0));
-    while(n > 0){
-      if(*p == '\0'){
-        *dst = '\0';
-        got_null = 1;
-        break;
-      } else {
-        *dst = *p;
-      }
-      --n;
-      --max;
-      p++;
-      dst++;
-    }
-
-    srcva = va0 + PGSIZE;
-  }
-  if(got_null){
-    return 0;
-  } else {
-    return -1;
-  }
+  return copyinstr_new(pagetable, dst, srcva, max);
 }
 
 void vmprint(pagetable_t pagetable, int depth)

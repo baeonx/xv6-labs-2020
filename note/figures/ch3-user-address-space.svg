@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="900" viewBox="0 0 1400 900">
+  <defs>
+    <style>
+      .title { font: 700 30px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 15px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #64748b; }
+      .addr { font: 500 15px 'DejaVu Sans Mono', 'Courier New', monospace; fill: #334155; }
+      .addr-muted { font: 400 13px 'DejaVu Sans Mono', 'Courier New', monospace; fill: #64748b; }
+      .box-title { font: 700 17px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #0f172a; }
+      .box-text { font: 400 14px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #334155; }
+      .note { font: 400 14px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #475569; }
+      .label { font: 700 15px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #1e293b; }
+      .small { font: 400 13px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #64748b; }
+      .gap-title { font: 700 15px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #64748b; }
+      .arrow-label { font: 700 14px 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'Microsoft YaHei', sans-serif; fill: #0f766e; }
+    </style>
+    <pattern id="hatch" width="10" height="10" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="10" stroke="#cbd5e1" stroke-width="3"/>
+    </pattern>
+    <marker id="arrowUp" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto">
+      <path d="M 0 8 L 5 0 L 10 8" fill="none" stroke="#0f766e" stroke-width="2"/>
+    </marker>
+  </defs>
+
+  <rect width="1400" height="900" fill="#fbfcfe"/>
+
+  <text x="70" y="48" class="title">xv6 用户页表（p-&gt;pagetable）地址空间</text>
+  <text x="70" y="78" class="subtitle">每个进程一份 · 高地址在上 ↑ · 低地址在下 ↓ · 示意不按比例 · 斜线区域为未映射空洞</text>
+
+  <!-- MAXVA -->
+  <text x="260" y="116" text-anchor="end" class="addr">0x4000000000</text>
+  <text x="278" y="116" class="label">MAXVA</text>
+  <line x1="280" y1="124" x2="1000" y2="124" stroke="#94a3b8" stroke-dasharray="5 5"/>
+
+  <!-- TRAMPOLINE -->
+  <text x="260" y="156" text-anchor="end" class="addr">0x3FFFFFF000</text>
+  <rect x="280" y="132" width="720" height="52" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+  <text x="300" y="154" class="box-title">TRAMPOLINE（1 页）</text>
+  <text x="300" y="174" class="box-text">→ trampoline 物理页 · PTE_R | PTE_X · 无 PTE_U</text>
+  <text x="1020" y="154" class="note">va != pa（间接映射）</text>
+  <text x="1020" y="174" class="note">所有进程共用同一物理页</text>
+
+  <!-- TRAPFRAME -->
+  <text x="260" y="220" text-anchor="end" class="addr">0x3FFFFFE000</text>
+  <rect x="280" y="196" width="720" height="52" rx="8" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="300" y="218" class="box-title">TRAPFRAME（1 页）</text>
+  <text x="300" y="238" class="box-text">→ p-&gt;trapframe 物理页 · PTE_R | PTE_W · 无 PTE_U</text>
+  <text x="1020" y="218" class="note">va != pa（间接映射）</text>
+  <text x="1020" y="238" class="note">每个进程自己的 trapframe</text>
+
+  <!-- Huge gap -->
+  <rect x="280" y="266" width="720" height="126" rx="10" fill="url(#hatch)" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="8 6"/>
+  <text x="640" y="318" text-anchor="middle" class="gap-title">未映射空洞：p-&gt;sz 到 TRAPFRAME 之间</text>
+  <text x="640" y="344" text-anchor="middle" class="small">没有有效 PTE；访问触发 page fault</text>
+  <text x="640" y="368" text-anchor="middle" class="arrow-label">sbrk() 让 p-&gt;sz 向高地址增长，逐步占用这段空洞</text>
+
+  <!-- p->sz boundary and heap -->
+  <text x="260" y="413" text-anchor="end" class="addr">p-&gt;sz</text>
+  <line x1="280" y1="420" x2="1000" y2="420" stroke="#0f766e" stroke-width="2" stroke-dasharray="6 4"/>
+  <path d="M 1030 486 L 1030 424" fill="none" stroke="#0f766e" stroke-width="2" marker-end="url(#arrowUp)"/>
+  <text x="1044" y="458" class="arrow-label">sbrk 增长方向</text>
+  <text x="1044" y="478" class="small">p-&gt;sz 向上移动</text>
+
+  <!-- heap -->
+  <text x="260" y="478" text-anchor="end" class="addr-muted">堆 heap</text>
+  <rect x="280" y="420" width="720" height="80" rx="8" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="300" y="448" class="box-title">堆 heap（0 或多页）</text>
+  <text x="300" y="472" class="box-text">sbrk() → growproc() → uvmalloc() 分配并映射 · PTE_U | R | W | X</text>
+  <text x="300" y="492" class="small">exec 刚结束时堆大小为 0；之后 p-&gt;sz 随 sbrk 增大</text>
+  <text x="1020" y="520" class="note">用户页统一为间接映射：va != pa</text>
+  <text x="1020" y="540" class="note">kalloc() 分配任意物理页，再写入用户页表</text>
+
+  <!-- user stack -->
+  <text x="260" y="584" text-anchor="end" class="addr-muted">用户栈（1 页）</text>
+  <rect x="280" y="528" width="720" height="72" rx="8" fill="#ccfbf1" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="300" y="552" class="box-title">用户栈（1 页）· PTE_U | R | W | X</text>
+  <text x="300" y="574" class="box-text">exec() 参数/argv 初始在栈顶 · sp 从这里向下增长</text>
+  <text x="300" y="592" class="small">栈页地址在 exec 时固定；sbrk 增长的是它上面的 heap</text>
+  <text x="1020" y="560" class="note">用户栈也在用户页表里</text>
+  <text x="1020" y="580" class="note">向下溢出会进入下面的 guard</text>
+
+  <!-- guard -->
+  <text x="260" y="642" text-anchor="end" class="addr-muted">guard（1 页）</text>
+  <rect x="280" y="610" width="720" height="58" rx="8" fill="#fff7ed" stroke="#ea580c" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="300" y="634" class="box-title">用户栈保护页 guard</text>
+  <text x="300" y="654" class="box-text">exec() 分配两页，低页 uvmclear() 清 PTE_U：PTE_V = 1 但 PTE_U = 0</text>
+  <text x="1020" y="642" class="note">仍在用户页表里有映射（不是 V=0）</text>
+  <text x="1020" y="662" class="note">用户态访问 → page fault</text>
+
+  <!-- data -->
+  <text x="260" y="700" text-anchor="end" class="addr-muted">data / bss</text>
+  <rect x="280" y="680" width="720" height="58" rx="8" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="300" y="704" class="box-title">data / bss（ELF 数据段）</text>
+  <text x="300" y="724" class="box-text">exec() 按 ELF proghdr 加载 · PTE_U | R | W | X</text>
+  <text x="1020" y="715" class="note">每个进程独立物理页</text>
+
+  <!-- text -->
+  <text x="260" y="764" text-anchor="end" class="addr-muted">text（从 0 开始）</text>
+  <rect x="280" y="746" width="720" height="56" rx="8" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+  <text x="300" y="770" class="box-title">text（ELF 代码段）</text>
+  <text x="300" y="790" class="box-text">exec() 按 ELF proghdr 加载到低地址 · PTE_U | R | W | X</text>
+  <text x="1020" y="778" class="note">用户地址空间从 va = 0 开始</text>
+
+  <!-- 0 -->
+  <text x="260" y="836" text-anchor="end" class="addr">0x00000000</text>
+  <text x="278" y="836" class="label">0</text>
+  <line x1="280" y1="842" x2="1000" y2="842" stroke="#94a3b8" stroke-dasharray="5 5"/>
+
+</svg>
